@@ -127,14 +127,23 @@ button, input, select { font: inherit; color: inherit; }
 .live-live .dot { background: var(--good); box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 50%, transparent); animation: pulse 2.4s infinite; }
 .live-reconnecting .dot { background: var(--warn-fill); }
 .live-offline .dot { background: var(--crit); }
+.live-demo .dot { background: var(--accent); animation: pulse 2.4s infinite; }
 @keyframes pulse { 70% { box-shadow: 0 0 0 6px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
-@media (prefers-reduced-motion: reduce) { .live-live .dot { animation: none; } .flow-line.is-moving { animation: none !important; } * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .live-live .dot, .live-demo .dot { animation: none; } .flow-line.is-moving { animation: none !important; } * { transition: none !important; } }
 
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 7px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text-2); cursor: pointer;
 }
 .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
+
+/* static demo (GitHub Pages) only */
+.demo-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px;
+  padding: 7px max(16px, env(safe-area-inset-left)); font-size: 13px; color: var(--text-2); text-align: center;
+  background: var(--accent-soft); border-bottom: 1px solid var(--border);
+}
+.demo-banner .icon { width: 16px; height: 16px; color: var(--accent); }
 
 main { max-width: 1440px; margin: 0 auto; padding: 18px max(16px, env(safe-area-inset-left)) 48px; display: grid; gap: 16px; }
 main:focus { outline: none; }
@@ -527,6 +536,8 @@ b.up { color: var(--crit); }
   .kv th { width: 46%; }
 }
 @media (max-width: 560px) {
+  .demo-banner { font-size: 12px; gap: 2px 8px; }
+  .demo-banner .icon { display: none; }
   .tile-row.more > .tile { flex-basis: 100%; }
   .brand span:last-child { font-size: 15px; }
 }

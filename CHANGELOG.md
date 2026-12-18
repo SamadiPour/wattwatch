@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A live demo of the dashboard on GitHub Pages (https://ahbanavi.github.io/wattwatch/), built by
+  `scripts/build_pages.py` from the simulated inverter: no server, everything computed in the browser
+  (from packwatch). The simulator's power cuts now fall in the local morning, its history carries a settings
+  change, and its stored settings match what wattwatch reads from it.
+
 ## 0.3.1
 
 - `wattwatch import-cloud`: imports the vendor cloud's history (the WattSeek / MAXHUB Solar web app's

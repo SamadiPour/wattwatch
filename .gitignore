@@ -12,3 +12,4 @@ wattwatch.toml
 *.key
 *.pem
 .venv-ha/
+site/

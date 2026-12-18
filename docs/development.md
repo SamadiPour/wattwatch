@@ -20,6 +20,17 @@ inverter (`wattwatch/simulator.py`) with made-up history (power cuts about every
 wattwatch demo                             # http://127.0.0.1:8090/; --days, --port, --listen, --data
 ```
 
+The same simulated inverter makes the static demo on GitHub Pages (https://ahbanavi.github.io/wattwatch/):
+`scripts/build_pages.py` runs wattwatch in-process for a moment, stores the API answers and 30 days of readings
+in `site/data/`, and copies the dashboard next to them with a `<meta name="wattwatch-static">` marker. With the
+marker, `app.js` answers its API calls from those files (history, daily energy and exports computed in the
+browser), replays half an hour of recorded readings as the live stream and refuses changes. The `Demo` workflow
+publishes it on every change to `src/wattwatch/`. To try a build locally:
+
+```bash
+python scripts/build_pages.py && python -m http.server -d site 8000   # http://127.0.0.1:8000/
+```
+
 Chart colours come from the categorical palette in `app.css` and are checked for colour-vision deficiency and
 contrast in light and dark mode; keep that in mind before adding a series to a chart.
 

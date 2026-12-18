@@ -6,14 +6,12 @@
  * waits for DOMContentLoaded. All DOM is built with h() (and s() for SVG), which only ever set text
  * content, so values from the inverter or the config can never inject markup.
  *
- * Sections: utilities, API and live stream, canvas plots (time chart, bar chart), widgets, inverter
- * helpers (power flow, tiles, events in plain words), views (overview, energy, events, inverter, export,
- * system), router and start-up.
+ * Sections: utilities, API and live stream, static demo mode (GitHub Pages, no server), canvas plots (time
+ * chart, bar chart), widgets, inverter helpers (power flow, tiles, events in plain words), views (overview,
+ * energy, events, inverter, export, system), router and start-up.
  */
 (() => {
 'use strict';
-
-/* ================================================================= storage and theme */
 
 /* ================================================================= storage and theme */
 
@@ -176,6 +174,7 @@ function withToken(url) {
 }
 
 async function api(path, {method = 'GET', body, quiet = false} = {}) {
+  if (demo) return demo.request(path, method, quiet);
   const headers = {Accept: 'application/json'};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -220,6 +219,7 @@ function onReading(r) {
   view?.reading?.(r);
 }
 function connectStream() {
+  if (demo) return demo.stream();
   clearTimeout(esTimer);
   es?.close();
   setLive(S.live === 'live' ? 'reconnecting' : 'connecting');
@@ -254,10 +254,327 @@ function connectStream() {
 function setLive(state) {
   S.live = state;
   const el = $('#live');
-  const text = {live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Offline'}[state];
+  const text = {live: 'Live', demo: 'Demo', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Offline'}[state];
   el.className = 'live live-' + state;
   el.lastElementChild.textContent = text;
-  el.title = state === 'live' ? 'Live updates connected' : `Live updates: ${text.toLowerCase()}`;
+  el.title = state === 'live' ? 'Live updates connected' : state === 'demo' ? 'Demo: recorded simulator readings, replayed in this browser'
+    : `Live updates: ${text.toLowerCase()}`;
+}
+
+/* ==================================================================== static demo mode */
+/*
+ * The GitHub Pages demo has no server. scripts/build_pages.py runs wattwatch with the simulated inverter,
+ * stores its API responses and readings in data/*.json and marks index.html with
+ * <meta name="wattwatch-static" content="data/">. With that marker api() answers from those files:
+ * history buckets, daily energy, events and exports are computed here from the stored readings, the live
+ * stream replays recorded readings with the clock moved to now, and changes are refused. All timestamps
+ * move by the time since the build, so the newest reading is always "just now".
+ * Without the marker (the normal server) none of this runs. Adapted from packwatch's static demo.
+ */
+
+const DEMO_MSG = 'Demo: simulated data, changes are disabled.';
+const staticMeta = document.querySelector('meta[name="wattwatch-static"]');
+const demo = staticMeta ? createDemo(new URL(staticMeta.content || 'data/', location.href.split('#')[0]), staticMeta.dataset.repo) : null;
+
+const NICE_BUCKETS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+const roundTo = (v, d) => Math.round(v * 10 ** d) / 10 ** d;
+const httpError = (status, message) => Object.assign(new Error(message), {status});
+const midnight = (ts) => { const d = new Date(ts * 1000); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
+
+/** Index of the first value at or after ts (ts sorted). */
+function lowerBound(ts, t) {
+  let lo = 0, hi = ts.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+/** Move every timestamp field (names listed by the build) by dt seconds, in place. */
+function shiftTimes(v, keys, dt, lo, hi) {
+  for (const [k, x] of Object.entries(v)) {
+    if (x && typeof x === 'object') shiftTimes(x, keys, dt, lo, hi);
+    else if (keys.has(k) && isNum(x) && x > lo && x < hi) v[k] = x + dt;
+  }
+}
+
+/* Readings are stored by column (see encode_column in scripts/build_pages.py): {r: [[index, value], ...]}
+   for values that seldom change, {d: decimals, dv: deltas} or {d, dr: run-length deltas} for numbers. */
+function decodeColumn(c, n) {
+  const out = new Array(n);
+  if (c.r) {
+    for (let i = 0, j = -1; i < n; i++) { if (j + 1 < c.r.length && c.r[j + 1][0] === i) j++; out[i] = c.r[j][1]; }
+    return out;
+  }
+  const deltas = c.dv || decodeColumn({r: c.dr}, n), scale = 10 ** c.d;
+  for (let i = 0, acc = 0; i < n; i++) {
+    if (deltas[i] == null) { out[i] = null; continue; }
+    acc += deltas[i];
+    out[i] = c.d ? acc / scale : acc;
+  }
+  return out;
+}
+const decodeColumns = (f) => Object.fromEntries(f.keys.map((k) => [k, decodeColumn(f.cols[k], f.n)]));
+
+/** Bucketed history, as Database.history in wattwatch/storage/db.py: avg/min/max per bucket, buckets on the local clock. */
+function demoHistory(st, from, to, points, fields) {
+  const span = Math.max(1, (to - from) / Math.max(points, 1));
+  const bucket = NICE_BUCKETS.find((b) => span <= b * 1.01) ?? (Math.floor(span / 86400) + 1) * 86400;
+  const o = -new Date(to * 1000).getTimezoneOffset() * 60, ts = st.cols.ts, cols = fields.map((f) => st.cols[f]), out = [];
+  let cur = null, acc = null;
+  const close = () => {
+    if (cur) fields.forEach((f, j) => { const [sum, n, lo, hi] = acc[j]; cur[f] = n ? sum / n : null; cur[f + '_min'] = n ? lo : null; cur[f + '_max'] = n ? hi : null; });
+  };
+  for (let i = lowerBound(ts, from); i < ts.length && ts[i] <= to; i++) {
+    const t = Math.floor((ts[i] + o) / bucket) * bucket - o;
+    if (!cur || cur.t !== t) { close(); cur = {t, n: 0, last_ts: ts[i]}; acc = fields.map(() => [0, 0, Infinity, -Infinity]); out.push(cur); }
+    cur.n++; cur.last_ts = ts[i];
+    for (let j = 0; j < cols.length; j++) {
+      const v = cols[j]?.[i], a = acc[j];
+      if (isNum(v)) { a[0] += v; a[1]++; if (v < a[2]) a[2] = v; if (v > a[3]) a[3] = v; }
+    }
+  }
+  close();
+  return {bucket, source: 'samples', fields, rows: out};
+}
+
+/** Per local day, as the hourly rollups and Database.daily compute it. Energy is integrated from power (trapezoid
+    rule, no step over 10 minutes); the simulated inverter's counters count the same. */
+function demoDaily(st, days) {
+  const c = st.cols, ts = c.ts, out = new Map();
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0); d0.setDate(d0.getDate() - (Math.max(days, 1) - 1));
+  const lower = (d, k, v) => { if (isNum(v) && (d[k] == null || v < d[k])) d[k] = v; };
+  const upper = (d, k, v) => { if (isNum(v) && (d[k] == null || v > d[k])) d[k] = v; };
+  const avg = (col, i) => (col && isNum(col[i - 1]) && isNum(col[i]) ? (col[i - 1] + col[i]) / 2 : null);
+  for (let i = lowerBound(ts, d0.getTime() / 1000); i < ts.length; i++) {
+    const day = localDay(ts[i]);
+    let d = out.get(day);
+    if (!d) {
+      out.set(day, d = {day, samples: 0, grid_import_kwh: 0, grid_export_kwh: 0, output_kwh: 0, pv_kwh: 0, load_kwh: 0, battery_charge_kwh: 0,
+        battery_discharge_kwh: 0, grid_off_s: 0, soc_min: null, soc_max: null, grid_voltage_min: null, grid_voltage_max: null, load_power_max: null,
+        load_power_avg: null, inverter_temperature_max: null, bms_temperature_max: null});
+      Object.defineProperties(d, {start: {value: midnight(ts[i])}, loads: {value: [0, 0], writable: true}});
+    }
+    d.samples++;
+    lower(d, 'soc_min', c.battery_soc?.[i]); upper(d, 'soc_max', c.battery_soc?.[i]);
+    lower(d, 'grid_voltage_min', c.grid_voltage?.[i]); upper(d, 'grid_voltage_max', c.grid_voltage?.[i]);
+    upper(d, 'load_power_max', c.load_power?.[i]); upper(d, 'inverter_temperature_max', c.inverter_temperature?.[i]);
+    upper(d, 'bms_temperature_max', c.bms_temperature?.[i]);
+    if (isNum(c.load_power?.[i])) { d.loads[0] += c.load_power[i]; d.loads[1]++; }
+    const dt = i ? ts[i] - Math.max(ts[i - 1], d.start) : 0;
+    if (dt <= 0 || ts[i] - ts[i - 1] > 600) continue;
+    const hrs = dt / 3600, g = avg(c.grid_power, i), l = avg(c.load_power, i), b = avg(c.battery_power, i), pv = avg(c.pv_total_power, i);
+    if (g != null) d[g >= 0 ? 'grid_import_kwh' : 'grid_export_kwh'] += Math.abs(g) * hrs / 1000; // positive = importing
+    if (l != null) { d.load_kwh += Math.max(l, 0) * hrs / 1000; d.output_kwh = d.load_kwh; }
+    if (b != null) d[b >= 0 ? 'battery_discharge_kwh' : 'battery_charge_kwh'] += Math.abs(b) * hrs / 1000; // positive = discharging
+    if (pv != null) d.pv_kwh += Math.max(pv, 0) * hrs / 1000;
+    if (isNum(c.grid_voltage?.[i - 1]) && c.grid_voltage[i - 1] < 90) d.grid_off_s += dt;
+  }
+  const kwh = ['grid_import_kwh', 'grid_export_kwh', 'output_kwh', 'pv_kwh', 'load_kwh', 'battery_charge_kwh', 'battery_discharge_kwh'];
+  return [...out.values()].map((d) => ({...d, ...Object.fromEntries(kwh.map((k) => [k, roundTo(d[k], 3)])), grid_off_s: Math.round(d.grid_off_s),
+    load_power_avg: d.loads[1] ? Math.round(d.loads[0] / d.loads[1]) : null}));
+}
+
+/* Exports, as wattwatch/storage/export.py writes them. */
+function isoTime(ts, utc) {
+  const d = new Date(Math.floor(ts) * 1000);
+  if (utc) return d.toISOString().slice(0, 19) + '+00:00';
+  return `${localDay(ts)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+const csvLine = (values) => values.map((v) => {
+  if (v == null) return '';
+  const s = String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}).join(',') + '\n';
+/** json.dumps with Python's default separators, for values inside CSV cells and JSON Lines. */
+const pyJson = (v) => (Array.isArray(v) ? `[${v.map(pyJson).join(', ')}]`
+  : v && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${pyJson(x)}`).join(', ')}}` : JSON.stringify(v ?? null));
+const pyFloat = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
+const lpEscape = (s) => s.replace(/[, =]/g, (c) => '\\' + c);
+function tableText(rows, format, utc) {
+  if (format === 'json') return JSON.stringify(rows, null, 1);
+  if (format === 'jsonl') return rows.map((r) => pyJson(r) + '\n').join('');
+  if (!rows.length) return '';
+  const cols = Object.keys(rows[0]);
+  if (cols.includes('ts')) cols.unshift('time');
+  return csvLine(cols) + rows.map((r) => csvLine(cols.map((c) => (c === 'time' ? isoTime(r.ts, utc)
+    : r[c] && typeof r[c] === 'object' ? pyJson(r[c]) : r[c])))).join('');
+}
+
+function createDemo(base, repo) {
+  let data = null, loading = null, appended = 0;
+  const store = {}, replay = {}, last = {}; // per device: stored readings by column, replay state, last replayed reading
+  const copy = (v) => structuredClone(v);
+
+  async function fetchJson(name) {
+    let res;
+    try { res = await fetch(new URL(name, base), {cache: 'no-cache'}); } catch { res = null; }
+    if (!res?.ok) throw new Error(`Cannot load the demo data (${name}${res ? ': ' + res.status : ''}).`);
+    return res.json();
+  }
+  async function load() {
+    const index = await fetchJson('index.json'), v = Math.round(index.built), shift = Math.round(now() - index.built);
+    shiftTimes(index, new Set(index.ts_keys), shift, index.built - 400 * 86400, index.built + 400 * 86400);
+    await Promise.all(Object.entries(index.devices).map(async ([id, d]) => {
+      const [hist, rec] = await Promise.all([fetchJson(`${d.samples}?v=${v}`), fetchJson(`${d.live}?v=${v}`)]);
+      const cols = decodeColumns(hist);
+      cols.ts = cols.ts.map((t) => t + shift);
+      store[id] = {keys: hist.keys, cols};
+      const rc = decodeColumns(rec);
+      replay[id] = {rows: Array.from({length: rec.n}, (_, i) => Object.fromEntries(rec.keys.map((k) => [k, rc[k][i]]))), next: 0, timer: 0};
+    }));
+    data = index;
+  }
+  const ready = () => (loading ??= load().catch((e) => { loading = null; throw e; }));
+
+  const lastOk = (x) => ({...x, last_ok: last[x.id]?.ts ?? x.last_ok, reading: x.reading ? current(x.id) : x.reading});
+  const current = (id) => counters(id, copy(last[id] || data.devices[id].now.reading));
+  /** The simulated inverter's own today/month/year counters follow the build's clock; recount them from the
+      stored readings on the visitor's clock, so they agree with the daily figures. */
+  function counters(id, r) {
+    const days = demoDaily(store[id], 400), day = localDay(now());
+    const sum = (k, p) => roundTo(days.filter((x) => x.day.startsWith(p)).reduce((a, x) => a + x[k], 0), 2);
+    for (const [key, col, suffix = ''] of [['grid_import', 'grid_import_kwh'], ['grid_feed_in', 'grid_export_kwh'], ['output_energy', 'output_kwh'], ['pv_energy', 'pv_kwh', '_all']]) {
+      for (const [period, prefix] of [['today', day], ['month', day.slice(0, 7)], ['year', day.slice(0, 4)], ['total', '']]) {
+        if (`${key}_${period}${suffix}` in r) r[`${key}_${period}${suffix}`] = sum(col, prefix);
+      }
+    }
+    return r;
+  }
+  /** Stored reading i as the API sends it: keys without a value left out. */
+  function row(id, i) {
+    const s = store[id], r = {device_id: id};
+    for (const k of s.keys) if (s.cols[k][i] != null) r[k] = s.cols[k][i];
+    return r;
+  }
+  const between = (id, from, to) => { const ts = store[id].cols.ts; return [lowerBound(ts, from), lowerBound(ts, to + 1e-9)]; };
+
+  /** One API answer; path and query as the real server takes them (docs/api.md). */
+  function answer(path, method) {
+    const u = new URL(path, 'http://demo.invalid/'), q = u.searchParams, p = u.pathname;
+    const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+    const range = (hours) => {
+      const to = num('to', now()), from = q.has('from') ? num('from') : to - num('hours', hours) * 3600;
+      if (!(from < to)) throw httpError(400, 'from must be before to');
+      return [from, to];
+    };
+    const events = (id) => {
+      const sev = {info: 0, warning: 1, critical: 2}, min = sev[q.get('severity')] ?? 0, kinds = (q.get('kinds') || '').split(',').filter(Boolean);
+      const from = num('from', 0), to = num('to', now() + 1);
+      return data.events.filter((e) => (!id || e.device_id === id) && e.ts >= from && e.ts <= to && sev[e.severity] >= min && (!kinds.length || kinds.includes(e.kind)))
+        .slice(0, clamp(num('limit', 300), 1, 100000)).map(copy);
+    };
+    const m = p.match(/^\/devices\/([^/]+)(?:\/([a-z]+))?$/);
+    const id = m && decodeURIComponent(m[1]), d = m && data.devices[id];
+    if (m && !d) throw httpError(404, `no device '${id}'`);
+    if (method === 'POST' && m?.[2] === 'read') return {device: id, reading: current(id)}; // a read changes nothing: answer with the latest reading
+    if (method !== 'GET') throw Object.assign(httpError(403, DEMO_MSG), {kind: 'warn'});
+    if (p === '/auth') return copy(data.auth);
+    if (p === '/overview') { const o = copy(data.overview); o.devices = o.devices.map(lastOk); return o; }
+    if (p === '/devices') return copy(data.devices_view).map(lastOk);
+    if (p === '/registers') return copy(data.registers);
+    if (p === '/events') return events(q.get('device'));
+    if (p === '/stats') {
+      const st = copy(data.stats);
+      st.samples += appended;
+      st.last_sample = Math.max(...Object.values(store).map((s) => s.cols.ts[s.cols.ts.length - 1] || 0));
+      return st;
+    }
+    switch (m && (m[2] || 'view')) {
+      case 'view': return lastOk(copy(data.devices_view.find((x) => x.id === id)));
+      case 'now': { const r = current(id), view = data.devices_view.find((x) => x.id === id); return {device: id, reading: r, status: copy(view?.status), age: roundTo(now() - r.ts, 1)}; }
+      case 'history': {
+        const [from, to] = range(24), fields = (q.get('fields') || 'grid_power,load_power,battery_power,battery_soc').split(',').filter((f) => data.measurements.includes(f));
+        return {device: id, from, to, ...demoHistory(store[id], from, to, clamp(Math.trunc(num('points', 600)), 10, 5000), [...new Set(fields)])};
+      }
+      case 'samples': { const [from, to] = range(1), [a, b] = between(id, from, to); return Array.from({length: Math.min(b - a, num('limit', 2000), 20000)}, (_, i) => row(id, a + i)); }
+      case 'events': return events(id);
+      case 'daily': return demoDaily(store[id], clamp(num('days', 30), 1, 3660));
+      case 'config': { const c = copy(d.config); c.history = c.history.slice(0, num('limit', 50)); return c; }
+      case 'cloud': return copy(d.cloud);
+      case 'raw': return {device: id, words: [], frames: []};
+      default: throw httpError(404, 'not found');
+    }
+  }
+
+  /** Replay one recorded reading as if it had just arrived; readings loop when the recording ends. */
+  function emit(id) {
+    const r = replay[id], s = {...copy(r.rows[r.next++ % r.rows.length]), device_id: id, ts: now()}, st = store[id];
+    for (const k of st.keys) st.cols[k].push(k === 'ts' ? s.ts : s[k] ?? null);
+    appended++;
+    last[id] = s;
+    onReading(current(id));
+  }
+
+  /** The export the server would stream, built from the stored readings. */
+  function exportFile({device, table, format, range: period, utc, from, to}) {
+    let start = 0, end = now();
+    if (period === 'custom') [start, end] = [from, to];
+    else if (period !== 'all') start = end - Number(period) * 3600;
+    let text;
+    if (table === 'samples') {
+      const rows = (device ? [device] : Object.keys(store)).flatMap((id) => { const [a, b] = between(id, start, end); return Array.from({length: b - a}, (_, i) => row(id, a + i)); });
+      if (!device) rows.sort((a, b) => a.ts - b.ts);
+      const real = new Set(['ts', ...data.measurements]);
+      if (format === 'csv') {
+        text = csvLine(data.csv_columns) + rows.map((r) => csvLine(data.csv_columns.map((c) => (c === 'time' ? isoTime(r.ts, utc)
+          : c === 'faults' || c === 'alarms' ? (r[c] || []).join('; ') : c === 'problem' && r[c] != null ? +r[c] : real.has(c) && isNum(r[c]) ? pyFloat(r[c]) : r[c])))).join('');
+      } else if (format === 'jsonl') text = rows.map((r) => JSON.stringify(r) + '\n').join('');
+      else if (format === 'json') text = '[' + rows.map((r) => '\n' + JSON.stringify(r)).join(',') + '\n]\n';
+      else {
+        text = rows.map((r) => {
+          const f = data.measurements.filter((k) => r[k] != null).map((k) => `${k}=${pyFloat(r[k])}`);
+          for (const k of ['inverter_state', 'charge_stage']) if (r[k] != null) f.push(`${k}="${r[k]}"`);
+          for (const k of ['fault_code', 'alarm_code']) if (r[k] != null) f.push(`${k}=${Math.trunc(r[k])}i`);
+          if (r.problem != null) f.push(`problem=${r.problem ? 'true' : 'false'}`);
+          return f.length ? `inverter,device=${lpEscape(r.device_id)} ${f.join(',')} ${(BigInt(Math.round(r.ts * 1000)) * 1000000n).toString()}\n` : '';
+        }).join('');
+      }
+    } else {
+      if (format === 'influx') throw httpError(400, 'influx export is for samples only');
+      if (table !== 'events' && !device) throw httpError(400, `${table} export needs a device`);
+      const rows = table === 'events' ? data.events.filter((e) => (!device || e.device_id === device) && e.ts >= start && e.ts <= end).reverse()
+        : table === 'daily' ? demoDaily(store[device], Math.floor((end - start) / 86400) + 1)
+          : data.devices[device].config.history.filter((c) => c.ts >= start && c.ts <= end).reverse().map((c) => ({ts: c.ts, ...c.data}));
+      text = tableText(rows, format, utc);
+    }
+    const ext = {csv: 'csv', jsonl: 'jsonl', json: 'json', influx: 'lp'}[format];
+    const type = {csv: 'text/csv', jsonl: 'application/x-ndjson', json: 'application/json', influx: 'text/plain'}[format];
+    const e = new Date(end * 1000), stamp = `${localDay(end).replace(/-/g, '')}-${pad2(e.getHours())}${pad2(e.getMinutes())}`;
+    return {name: `wattwatch-${(device || 'all').replace(/[^A-Za-z0-9_-]+/g, '_')}-${table}-${stamp}.${ext}`, type, text};
+  }
+
+  return {
+    async request(path, method, quiet) {
+      try {
+        await ready();
+        return answer(path, method);
+      } catch (err) {
+        if (!quiet) toast(err.message, err.kind || 'error');
+        throw err;
+      }
+    },
+    async stream() {
+      setLive('demo');
+      try { await ready(); } catch { return setLive('offline'); }
+      for (const [id, r] of Object.entries(replay)) {
+        clearInterval(r.timer);
+        emit(id); // as the server sends the latest reading on connect
+        r.timer = setInterval(() => emit(id), clamp(data.interval || 5, 2, 30) * 1000);
+      }
+    },
+    download(st) {
+      try {
+        const f = exportFile(st), url = URL.createObjectURL(new Blob([f.text], {type: `${f.type};charset=utf-8`}));
+        const a = h('a', {href: url, download: f.name, hidden: true});
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    banner: () => h('aside', {class: 'demo-banner', 'aria-label': 'About this demo'}, icon('info'),
+      h('span', null, 'Demo with a simulated inverter and made-up data, replayed in your browser.'),
+      repo ? h('a', {href: repo, rel: 'noopener'}, 'Install from GitHub') : null),
+  };
 }
 /* ===================================================================== canvas plots */
 
@@ -1552,6 +1869,7 @@ function cloudCard(d) {
   }
   async function change(v) {
     if (busy || v === state.mode) return;
+    if (demo) { toast(DEMO_MSG, 'warn'); return draw(state); }
     if (v === 'mirror' && !confirm('Mirror lets the WattSeek cloud send any command to the inverter, including settings changes. Turn it on?')) return draw(state);
     busy = true;
     try {
@@ -1711,8 +2029,8 @@ function exportView(main) {
     problem.textContent = err;
     if (err) link.setAttribute('aria-disabled', 'true'); else link.removeAttribute('aria-disabled');
     link.classList.toggle('is-disabled', !!err);
-    if (err) link.removeAttribute('href'); else link.href = url;
-    urlBox.textContent = location.origin + url.replace(/token=[^&]+/, 'token=…');
+    if (err) link.removeAttribute('href'); else link.href = demo ? '#/export' : url; // the demo builds the file in the browser
+    urlBox.textContent = demo ? `http://localhost:8080/api/v1/export?${q}` : location.origin + url.replace(/token=[^&]+/, 'token=…');
     fmtHelp.textContent = FORMATS[st.format];
     tableHelp.textContent = TABLES[st.table];
   }
@@ -1729,7 +2047,10 @@ function exportView(main) {
     h('div', {class: 'full'}, h('span', {class: 'label'}, 'Same export from a script'), urlBox));
   fromIn.addEventListener('change', () => { st.from = new Date(fromIn.value).getTime() / 1000; update(); });
   toIn.addEventListener('change', () => { st.to = new Date(toIn.value).getTime() / 1000; update(); });
-  link.addEventListener('click', (e) => { if (link.classList.contains('is-disabled')) e.preventDefault(); });
+  link.addEventListener('click', (e) => {
+    if (link.classList.contains('is-disabled') || demo) e.preventDefault();
+    if (demo && !link.classList.contains('is-disabled')) demo.download(st);
+  });
   const stats = h('div', null, h('p', {class: 'muted'}, 'Loading'));
   main.append(h('div', {class: 'page-head'}, h('h1', null, 'Export')),
     h('div', {class: 'two-col wide-left'}, card({title: 'Download data', sub: 'Exports stream straight from the database, so large ranges work. A copy of the whole database is available from the command line (wattwatch db backup).'}, form),
@@ -1785,6 +2106,7 @@ function systemView(main) {
     const input = h('input', {type: 'password', id: 'token', autocomplete: 'off', spellcheck: 'false', placeholder: token ? 'A token is saved in this browser' : 'Paste the web token'});
     const save = async (e) => {
       e.preventDefault();
+      if (demo) return toast(DEMO_MSG, 'warn');
       token = input.value.trim();
       store.set('token', token || null);
       try { S.auth = await api('/auth', {quiet: true}); } catch { /* shown below */ }
@@ -1933,6 +2255,7 @@ async function start() {
 
 document.addEventListener('DOMContentLoaded', () => {
   watchSelects();
+  if (demo) $('#main').before(demo.banner());
   updateThemeButton();
   darkQuery.addEventListener('change', updateThemeButton);
   $('#theme').addEventListener('click', () => setTheme((root.dataset.theme ? root.dataset.theme === 'dark' : darkQuery.matches) ? 'light' : 'dark'));

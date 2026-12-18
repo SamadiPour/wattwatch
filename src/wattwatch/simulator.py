@@ -16,6 +16,7 @@ import random
 import time
 from pathlib import Path
 
+from .core.events import duration, settings_diff, settings_of
 from .protocol import modbus, registers, stick
 from .storage.db import Database
 from .storage.rollup import catch_up
@@ -33,14 +34,15 @@ SETTINGS = {"constant_charge_voltage": 54.0, "float_charge_voltage": 54.0, "back
 
 
 class House:
-    """A made-up house: load with a daily rhythm, cuts of 1.5-2.5 h about every other day."""
+    """A made-up house: load with a daily rhythm, cuts of 1.5-2.5 h on about every other morning (local time)."""
 
     def __init__(self, start: float, seed: int = 7) -> None:
         self.rng = random.Random(seed)
         self.soc = 100.0
         self.counters = {"grid_import_total": 0.0, "output_energy_total": 0.0}
         self.cuts: list[tuple[float, float]] = []
-        day = start - start % 86400
+        lt = time.localtime(start)
+        day = start - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)  # local midnight
         while day < time.time() + 86400:
             if self.rng.random() < 0.55:
                 begin = day + self.rng.uniform(5.5, 9) * 3600
@@ -141,14 +143,23 @@ async def seed(data: Path, days: float, house: House, step: float = 60.0) -> flo
                                                              "battery_soc", "battery_power")}})
             else:
                 gone = next((b - a for a, b in house.cuts if a <= t - step < b + step), 0.0)
-                await db.add_event("inverter", t, "grid", "info", f"Grid back after {round(gone / 60)} min",
+                await db.add_event("inverter", t, "grid", "info", f"Grid back after {duration(gone)}",
                                    {"outage_s": round(gone), "at": {k: r[k] for k in ("grid_voltage", "battery_soc")}})
             was_off = off
         if len(db._pending) > 5000:
             await db.flush()
         t += step
-    await db.add_config("inverter", "settings", {**SETTINGS, "float_charge_voltage": 53.6}, time.time() - days * 86400)
-    await db.add_config("inverter", "settings", SETTINGS, time.time() - days * 43200)
+    # The settings as wattwatch reads them from the fake stick (which answers 0 for the unnamed registers), so
+    # its first live read matches the stored history instead of adding a change.
+    lo, hi = registers.SETTINGS_RANGE
+    unnamed = {a: 0 for (start, count), _ in registers.SLOW for a in range(start, start + count) if lo <= a < hi}
+    final = settings_of(registers.decode(unnamed | encode(r))) or SETTINGS
+    first, changed = {**final, "float_charge_voltage": 53.6}, time.time() - days * 43200
+    await db.add_config("inverter", "settings", first, time.time() - days * 86400)
+    await db.add_config("inverter", "settings", final, changed)
+    changes = settings_diff(first, final)  # as if changed from the vendor app half-way through
+    await db.add_event("inverter", changed, "settings", "warning", "Inverter settings changed: " + "; ".join(changes),
+                       {"changes": changes, "old": first, "new": final})
     await db.flush()
     await catch_up(db)
     await db.close()

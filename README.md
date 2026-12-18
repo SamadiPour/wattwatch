@@ -13,6 +13,8 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 
 <sub>Screenshot from `wattwatch demo`: a simulated inverter with made-up data.</sub>
 
+**Live demo: https://ahbanavi.github.io/wattwatch/** (the dashboard in your browser, with a simulated inverter)
+
 ## Features
 
 | | |
