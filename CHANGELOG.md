@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4
+
+- Fix: a reading of the inverter switching off was kept when its battery side still read a draining voltage
+  (42.3 V as the battery was switched off with it): grid and output at 0 V, SOC 0, SOH 0. Such readings are
+  dropped now too (`powered_down`: no grid, no output and the BMS's SOC and SOH both 0; SOH is never 0 on a
+  working battery). The edge is unchanged.
+
 ## 0.4.3
 
 - The DC bus voltage and the BMS block are read every 5 minutes again (the medium tier), not every poll, so the

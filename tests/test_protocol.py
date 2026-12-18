@@ -150,3 +150,13 @@ def test_powered_down_is_grid_battery_and_pv_all_at_zero():
     assert not registers.powered_down({**off, "bms_voltage": 52.0})
     assert not registers.powered_down({"grid_voltage": 0.0})  # one block: not judged
     assert not registers.powered_down({"output_energy_total": 55.6})
+
+
+def test_powered_down_also_when_the_bms_is_gone_and_nothing_runs():
+    # 2026-12-18 23:06: the battery switched off with the inverter; its voltage still read 42.3 V
+    going = {"grid_voltage": 0.0, "load_voltage": 0.0, "battery_voltage": 42.3, "battery_soc": 0.0, "bms_soh": 0.0}
+    assert registers.powered_down(going)
+    assert not registers.powered_down({**going, "bms_soh": 100.0})  # a real, empty battery
+    assert not registers.powered_down({**going, "load_voltage": 230.0})  # still supplying the house
+    assert not registers.powered_down({**going, "grid_voltage": 228.0})
+    assert not registers.powered_down({k: v for k, v in going.items() if k != "bms_soh"})  # not read: not judged

@@ -418,16 +418,22 @@ DEAD_VOLTS = 5.0
 
 
 def powered_down(reading: dict[str, object]) -> bool:
-    """True for a reading where grid, battery and PV all read (near) 0 V. A running inverter always has one
-    of them to run on, so such a reading only comes from one shutting down. Needs both the grid and the
-    battery voltage: a partial reading (one block) is never judged."""
-    if reading.get("grid_voltage") is None or reading.get("battery_voltage") is None:
-        return False
-    for key in SOURCE_VOLTAGES:
+    """True for a reading of an inverter switching off, which is never a real state:
+
+    - grid, battery and PV all at (near) 0 V: a running inverter always has one of them to run on;
+    - or no grid, no output, SOC 0 and SOH 0: the BMS's values are gone (SOH is never 0 on a working battery)
+      while the battery side still shows a draining voltage, as when the battery is switched off with it.
+
+    A partial reading (one block) is never judged: the values each test needs must all be present."""
+    def dead(key: str) -> bool:
         v = reading.get(key)
-        if isinstance(v, int | float) and abs(v) >= DEAD_VOLTS:
-            return False
-    return True
+        return isinstance(v, int | float) and abs(v) < DEAD_VOLTS
+
+    if reading.get("grid_voltage") is not None and reading.get("battery_voltage") is not None and all(
+            reading.get(k) is None or dead(k) for k in SOURCE_VOLTAGES):
+        return True
+    return (dead("grid_voltage") and dead("load_voltage")
+            and reading.get("battery_soc") == 0 and reading.get("bms_soh") == 0)
 
 
 # Settings-block addresses that never appear as raw settings: the named ones, the clock and the Wi-Fi state.
