@@ -35,5 +35,11 @@ cloud's), remembers them for 15 minutes, and never forwards an answer carrying o
 the inverter; the read plan uses spans verified on hardware and falls back to smaller blocks when a span keeps
 failing.
 
-Differences from wattseek-wifi: the output span is `0x0218+0x11` (not `0x10`), so the low word of the 32-bit
-output energy total at 0x0227-0x0228 is read too.
+Differences from wattseek-wifi, both checked on hardware against the vendor cloud's own values:
+
+- The output span is `0x0218+0x11` (not `0x10`), so the low word of the 32-bit output energy total at
+  0x0227-0x0228 is read too.
+- BMS temperature (0x008B) is in 0.1 °C (raw 232 = 23.2 °C), not whole degrees.
+
+The cloud's "output" values (voltage, current, active and apparent power, percentage) are the load registers
+0x0058-0x005D here.

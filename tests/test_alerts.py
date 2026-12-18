@@ -42,3 +42,17 @@ async def test_fault_alerts_carry_the_state():
     assert len(sent) == 1  # unchanged: no repeat
     await engine._on_reading(("inverter", {**READING, "faults": [], "alarms": []}))
     assert sent[-1][1].startswith("Inverter faults cleared")
+
+
+async def test_no_stale_alert_right_after_the_stick_connects():
+    app = SimpleNamespace(bus=Bus())
+    engine = AlertEngine(app, Alerts())
+    sent = []
+
+    async def record(title, text, **data):
+        sent.append(text)
+
+    engine.notifier.send = record
+    await engine._on_status(("inverter", {"stick_connected": True, "reading_age": None, "cloud_mode": "off",
+                                          "cloud": {"state": "off"}}))
+    assert sent == []

@@ -55,7 +55,8 @@ REGISTERS: tuple[Reg, ...] = (
     Reg("bms_voltage", "BMS voltage", 0x0088, 0.1, False, "V", "voltage"),
     Reg("bms_current", "BMS current", 0x0089, 0.1, True, "A", "current"),
     Reg("bms_soc", "BMS state of charge", 0x008A, 1, False, "%", "battery"),
-    Reg("bms_temperature", "BMS temperature", 0x008B, 1, True, "°C", "temperature"),
+    # 0.1 °C: checked on hardware against the vendor cloud (raw 232 = 23.2 °C); wattseek-wifi has scale 1.
+    Reg("bms_temperature", "BMS temperature", 0x008B, 0.1, True, "°C", "temperature"),
     # --- PV -----------------------------------------------------------------
     Reg("pv1_voltage", "PV1 voltage", 0x0096, 0.1, False, "V", "voltage"),
     Reg("pv1_current", "PV1 current", 0x0097, 0.01, False, "A", "current"),

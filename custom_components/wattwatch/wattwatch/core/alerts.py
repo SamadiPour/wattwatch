@@ -140,9 +140,11 @@ class AlertEngine:
                                   f"the cloud relay is down ({cloud.get('state')}: {cloud.get('error') or '-'})",
                                   "the cloud relay is connected again")
         if self._wanted("stale"):
+            # A reading older than two minutes counts as missing; alert once that has lasted stale_minutes
+            # (so a stick that just connected and has not answered yet is not a problem).
             age = st.get("reading_age")
-            bad = bool(st.get("stick_connected")) and (age is None or age > self.cfg.stale_minutes * 60)
-            await self._condition(device, "stale", bad, 0,
+            bad = bool(st.get("stick_connected")) and (age is None or age > 120)
+            await self._condition(device, "stale", bad, self.cfg.stale_minutes,
                                   "no fresh reading from the inverter although its stick is connected",
                                   "readings are fresh again")
 

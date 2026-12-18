@@ -15,3 +15,4 @@ First release.
 - MQTT with Home Assistant device discovery, Prometheus `/metrics`, REST API, alerts (Telegram, ntfy, webhook).
 - Home Assistant custom integration (HACS) that runs wattwatch inside Home Assistant.
 - Docker image (amd64, arm64).
+- Checked on hardware against the vendor cloud's own values; BMS temperature is in 0.1 °C.

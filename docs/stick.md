@@ -73,9 +73,14 @@ How the relay works: for each connected stick, wattwatch opens its own MQTT conn
 with the stick's client id and credentials (in memory only, never logged or stored) and checks the broker's
 certificate, which the stick never does. It forwards the stick's messages up, holding periodic uploads while
 the cloud is unreachable (up to `cloud.buffer_uploads`), and passes the cloud's messages down through the
-mode's filter. wattwatch's own reads carry execute ids it generated; their answers stay local. If the cloud
-does not answer a startup request within 5 s, wattwatch answers it with the same inverter id the cloud handed
-out before, so local readings never wait for the cloud.
+mode's filter. wattwatch's own reads carry execute ids it generated; their answers stay local.
+
+The stick's startup requests (registration, time sync, firmware check) go to the cloud. The stick usually
+connects a moment before the relay has logged in, so wattwatch holds them until the relay is up (up to 15 s):
+the cloud must see the registration, or it lists the inverter as offline even while uploads arrive. If the
+cloud does not answer within 5 s, wattwatch answers itself: time sync and "no firmware" always, the
+registration only with the inverter id the cloud handed out before (cached in `state.json`). It never invents
+an id in `readonly` or `mirror` mode; without a cached one the stick simply asks again.
 
 ## Troubleshooting
 

@@ -179,6 +179,7 @@ async def test_off_is_local_only(tmp_path, certs):
 
 async def test_cloud_unreachable_falls_back_to_local_answers(tmp_path, certs, monkeypatch):
     monkeypatch.setattr(link_mod, "HOUSEKEEPING_FALLBACK", 0.2)
+    monkeypatch.setattr(link_mod, "CLOUD_WAIT", 0.3)
     cfg = make_cfg(tmp_path, certs, "mirror", 1)  # nothing listens on port 1
     app, readings = await start(cfg)
     app.state.update(STICK_ID, inverter_id="1111111111111111111")
@@ -272,3 +273,48 @@ async def test_reconnect_keeps_the_new_relay(tmp_path, certs):
         await second.close()
         await app.stop()
         await cloud.close()
+
+
+async def test_registration_before_the_relay_is_up_goes_to_the_cloud(tmp_path, certs):
+    """The stick registers the moment it connects, before the relay has logged in: wattwatch must wait for
+    the relay and pass the request on, not answer it with an id of its own."""
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    app, _ = await start(make_cfg(tmp_path, certs, "mirror", cloud.port, interval=0))
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-early")
+        await wait_for(lambda: any(m.get("traceId") == "tr-early" for m in cloud.messages("thing/post")))
+        _, reply = stick.stick_down("tr-early", stick.REPLY_REGISTER, {"data": {"deviceId": "4444444444444444444"}})
+        await cloud.send(PREFIX + "rpc/request/e1", json.dumps(reply))
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        await asyncio.sleep(0.3)
+        got = [m["params"]["body"]["data"]["deviceId"] for m in dev.methods(stick.METHOD_STICK_DOWN)]
+        assert got == ["4444444444444444444"]
+        assert app.links[STICK_ID].stats["local_replies"] == 0
+    finally:
+        await dev.close()
+        await app.stop()
+        await cloud.close()
+
+
+async def test_no_invented_inverter_id_in_cloud_modes(tmp_path, certs, monkeypatch):
+    """Cloud unreachable and no cached id: the registration stays unanswered (the stick asks again), while
+    time sync is still answered locally."""
+    monkeypatch.setattr(link_mod, "HOUSEKEEPING_FALLBACK", 0.2)
+    monkeypatch.setattr(link_mod, "CLOUD_WAIT", 0.3)
+    app, _ = await start(make_cfg(tmp_path, certs, "mirror", 1, interval=0))
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-r")
+        await dev.housekeeping(stick.FUNC_TIME_SYNC, trace="tr-t")
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        await asyncio.sleep(0.6)
+        funcs = [m["params"]["funcKey"] for m in dev.methods(stick.METHOD_STICK_DOWN)]
+        assert funcs == [stick.REPLY_TIME_SYNC]
+        assert "inverter_id" not in app.state.stick(STICK_ID)
+    finally:
+        await dev.close()
+        await app.stop()

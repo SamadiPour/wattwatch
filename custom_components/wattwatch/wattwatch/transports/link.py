@@ -49,6 +49,7 @@ class LinkError(Exception):
 
 
 HOUSEKEEPING_FALLBACK = 5.0  # seconds the cloud gets to answer the stick's housekeeping
+CLOUD_WAIT = 15.0  # a stick that connects before the cloud relay is up waits this long for it
 REQUEST_TIMEOUT = 15.0
 OURS_TTL = 900.0  # remember our execute ids this long, so late answers never leak to the cloud
 ONLINE_WINDOW = 900.0  # the stick counts as online while it spoke to us this recently
@@ -149,11 +150,11 @@ class StickLink:
         await self.publish(suffix, stick.dumps(message))
 
     async def _answer_locally(self, func: str, trace_id: str | None, params: dict[str, Any]) -> None:
-        if not self.inverter_id:
+        if func == stick.FUNC_REGISTER and not self.inverter_id:  # only reached in off mode
             self.inverter_id = stick.new_execute_id()
             if self.on_inverter_id:
                 self.on_inverter_id(self.inverter_id)
-        body = stick.local_reply(func, params, self.inverter_id, self._now())
+        body = stick.local_reply(func, params, self.inverter_id or "", self._now())
         if body is None or not self.publish:
             return
         suffix, message = stick.stick_down(trace_id, stick.HOUSEKEEPING_REQUESTS[func], body)
@@ -290,21 +291,45 @@ class StickLink:
             await self._forward_up(suffix, payload)
             return
         trace_id = message.get("traceId")
+        if self.cloud_mode == CloudMode.OFF:
+            await self._answer_locally(func, trace_id, params)
+            return
+        # The stick connects first and the relay a moment later: give the relay time, so the cloud's own
+        # answers (above all the inverter id it hands out at registration) reach the stick.
+        self._background(self._forward_housekeeping(suffix, payload, trace_id, func, params))
+
+    async def _forward_housekeeping(self, suffix: str, payload: bytes, trace_id: str | None, func: str,
+                                    params: dict[str, Any]) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CLOUD_WAIT
+        while not (self.upstream and self.upstream_ready()) and loop.time() < deadline \
+                and self.cloud_mode != CloudMode.OFF and self.publish:
+            await asyncio.sleep(0.2)
         if self.cloud_mode != CloudMode.OFF and self.upstream and self.upstream_ready():
             if trace_id:
                 self._housekeeping[trace_id] = func
             await self._forward_up(suffix, payload)
             if trace_id:
-                asyncio.get_running_loop().call_later(
-                    HOUSEKEEPING_FALLBACK, lambda: self._background(self._fallback(trace_id, func, params)))
+                loop.call_later(HOUSEKEEPING_FALLBACK,
+                                lambda: self._background(self._fallback(trace_id, func, params)))
             return
-        await self._answer_locally(func, trace_id, params)  # cloud off or unreachable: answer ourselves
+        await self._fallback_answer(func, trace_id, params)
+
+    async def _fallback_answer(self, func: str, trace_id: str | None, params: dict[str, Any]) -> None:
+        """Answer locally because the cloud did not. In a cloud mode, never invent an inverter id: the
+        stick would then report under an id the cloud does not know. Without a cached cloud id, leave the
+        registration unanswered; the stick asks again about every 16 s."""
+        if func == stick.FUNC_REGISTER and not self.inverter_id and self.cloud_mode != CloudMode.OFF:
+            self._event("cloud", "the cloud has not answered the stick's registration yet; waiting for it",
+                        func=func)
+            return
+        with contextlib.suppress(LinkError, safety.ReadOnlyViolation):
+            await self._answer_locally(func, trace_id, params)
 
     async def _fallback(self, trace_id: str, func: str, params: dict[str, Any]) -> None:
         if self._housekeeping.pop(trace_id, None) is not None:
-            self._event("cloud", f"the cloud did not answer {func}; answered locally", func=func)
-            with contextlib.suppress(LinkError, safety.ReadOnlyViolation):
-                await self._answer_locally(func, trace_id, params)
+            self._event("cloud", f"the cloud did not answer {func} in time", func=func)
+            await self._fallback_answer(func, trace_id, params)
 
     # ----- from the vendor cloud -----
 

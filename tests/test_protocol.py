@@ -42,6 +42,7 @@ def test_decode_scales_signs_and_texts():
         0x0053: (-1082) & 0xFFFF,  # inverter reports import as negative
         0x0081: (-25) & 0xFFFF,  # -2.5 A
         0x0084: 100,
+        0x008B: 232,  # BMS temperature, 0.1 °C
         0x0042: 3, 0x0046: 0, 0x0047: 0, 0x0048: 0b1000000, 0x0049: 0,
         0x0176: 2,
         0x0227: 0x0001, 0x0228: 0x2C9A,  # (65536 + 11418) * 0.01 = 769.54 kWh
@@ -53,6 +54,7 @@ def test_decode_scales_signs_and_texts():
     assert r["grid_power"] == 1082
     assert r["battery_current"] == -2.5
     assert r["battery_soc"] == 100
+    assert r["bms_temperature"] == 23.2
     assert r["output_energy_total"] == 769.54
     assert "pv1_voltage" not in r
     assert r["inverter_state"] == "grid_mode"
