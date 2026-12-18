@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+
+- **The edge changed** (move its pin; restarting it drops the stick once): when the stick's connection ends,
+  the edge logs why and which side ended it: the stick sent DISCONNECT, closed the connection, reset it, went
+  quiet past its keepalive, a TLS or MQTT error, wattwatch dropping it on purpose, or a newer connection from
+  the stick. With it, how long the stick was connected and when its last packet came. A stick firmware hang
+  starts with its connection ending; this tells whether the stick ended it.
+
 ## 0.4.1
 
 - Fix: the vendor cloud listed the inverter offline (the datalogger online) after the cloud relay reconnected,

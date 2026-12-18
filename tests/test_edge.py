@@ -100,7 +100,7 @@ async def test_the_stick_stays_connected_while_wattwatch_restarts(tmp_path):
         await edge.close()
 
 
-async def test_wattwatch_dropping_the_stick_on_purpose_drops_it(tmp_path):
+async def test_wattwatch_dropping_the_stick_on_purpose_drops_it(tmp_path, caplog):
     core_port = free_port()
     edge = await start_edge(tmp_path, core_port)
     app, readings = await start_core(tmp_path, core_port)
@@ -108,17 +108,19 @@ async def test_wattwatch_dropping_the_stick_on_purpose_drops_it(tmp_path):
     await dev.start()
     try:
         await wait_for(lambda: readings)
+        caplog.set_level("INFO", logger="wattwatch.transports.edge")
         assert app.server.kick(STICK_ID)
         await wait_for(lambda: not dev.client.connected)
         await wait_for(lambda: STICK_ID not in edge.sessions)
         await wait_for(lambda: not app.links[STICK_ID].attached)
+        assert "disconnected after" in caplog.text and "wattwatch dropped the stick on purpose" in caplog.text
     finally:
         await dev.close()
         await app.stop()
         await edge.close()
 
 
-async def test_a_stick_that_goes_away_goes_away_in_wattwatch_too(tmp_path):
+async def test_a_stick_that_goes_away_goes_away_in_wattwatch_too(tmp_path, caplog):
     core_port = free_port()
     edge = await start_edge(tmp_path, core_port)
     app, readings = await start_core(tmp_path, core_port)
@@ -126,9 +128,12 @@ async def test_a_stick_that_goes_away_goes_away_in_wattwatch_too(tmp_path):
     await dev.start()
     try:
         await wait_for(lambda: readings)
+        caplog.set_level("INFO", logger="wattwatch.transports.edge")
         await dev.close()
         await wait_for(lambda: not app.links[STICK_ID].attached)
         assert not edge.sessions
+        await wait_for(lambda: "disconnected after" in caplog.text)
+        assert "the stick sent DISCONNECT" in caplog.text or "the stick closed the connection" in caplog.text
     finally:
         await app.stop()
         await edge.close()

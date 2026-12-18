@@ -72,6 +72,15 @@ def holdable(payload: bytes) -> bool:
     return not (message and (message.get("params") or {}).get("executeId") is not None)
 
 
+def _duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
 class EdgeSession:
     def __init__(self, edge: Edge, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.edge, self.reader, self.writer = edge, reader, writer
@@ -85,6 +94,10 @@ class EdgeSession:
         self.core_task: asyncio.Task | None = None
         self.away_since: float | None = None
         self.closing = False
+        self.connected_at = time.monotonic()
+        self.last_packet = self.connected_at
+        self.packets = 0
+        self.reason: str | None = None  # set by whoever on this side closes the stick's connection
         self._stick_lock = asyncio.Lock()
         self._core_lock = asyncio.Lock()
 
@@ -107,16 +120,34 @@ class EdgeSession:
                 self.held.append(data)
 
     async def run(self) -> None:
+        """Serve the stick until its connection ends, and log why it ended: which side closed it matters
+        when the stick's firmware hangs right after (docs/stick.md)."""
+        reason = "closed"
+        timeout = 0.0
         try:
             while True:
                 timeout = (self.keepalive or 300) * 1.5 + 10
                 ptype, flags, body = await asyncio.wait_for(m.read_packet(self.reader), timeout)
+                self.last_packet = time.monotonic()
+                self.packets += 1
                 if not await self._from_stick(ptype, flags, body):
+                    reason = "the stick sent DISCONNECT"
                     break
-        except _ERRORS:
-            pass
+        except asyncio.IncompleteReadError as e:
+            reason = "the stick closed the connection" + (f" in the middle of a packet ({len(e.partial)} bytes)"
+                                                          if e.partial else "")
+        except TimeoutError:
+            reason = f"nothing from the stick for {timeout:.0f} s (its keepalive)"
+        except ConnectionResetError:
+            reason = "the stick reset the connection"
+        except ssl.SSLError as e:
+            reason = f"TLS error: {e}"
+        except m.MqttError as e:
+            reason = f"MQTT error: {e}"
+        except (ConnectionError, OSError) as e:
+            reason = f"network error: {e!r}"
         finally:
-            await self.close()
+            await self.close(reason)
 
     async def _from_stick(self, ptype: int, flags: int, body: bytes) -> bool:
         if ptype == m.CONNECT:
@@ -127,6 +158,7 @@ class EdgeSession:
             self.client_id, self.keepalive = info.client_id, info.keepalive
             old = self.edge.sessions.get(self.client_id)
             if old is not None:
+                old.reason = f"replaced by a new connection from {self.peer}"
                 old.writer.close()
             self.edge.sessions[self.client_id] = self
             await self.to_stick(CONNACK_OK)
@@ -194,7 +226,8 @@ class EdgeSession:
                              time.monotonic() - self.away_since, held)
                 self.away_since = None
                 if await self._from_core(reader):
-                    self.writer.close()  # wattwatch dropped the stick on purpose
+                    self.reason = "wattwatch dropped the stick on purpose (DISCONNECT)"
+                    self.writer.close()
                     return
             except _ERRORS:
                 pass
@@ -219,10 +252,11 @@ class EdgeSession:
                 await self.to_stick(m.packet(ptype, flags, body))
             # CONNACK, SUBACK, UNSUBACK, PINGRESP, PUBACK, PUBREC, PUBCOMP: the edge has answered the stick
 
-    async def close(self) -> None:
+    async def close(self, reason: str = "closed") -> None:
         if self.closing:
             return
         self.closing = True
+        reason = self.reason or reason
         if self.core_task and self.core_task is not asyncio.current_task():
             self.core_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -230,9 +264,12 @@ class EdgeSession:
         if self.core is not None:
             self.core.close()  # wattwatch then sees the stick go
             self.core = None
+        now = time.monotonic()
         if self.client_id and self.edge.sessions.get(self.client_id) is self:
             del self.edge.sessions[self.client_id]
-            log.info("stick %s disconnected", self.client_id)
+        if self.client_id:
+            log.info("stick %s disconnected after %s: %s (last packet %.0f s before, %d packets)", self.client_id,
+                     _duration(now - self.connected_at), reason, now - self.last_packet, self.packets)
         self.connect = None  # drop the login
         self.writer.close()
 
@@ -274,7 +311,7 @@ class Edge:
         if self._server:
             self._server.close()
         for s in list(self.sessions.values()):
-            await s.close()
+            await s.close("the edge is stopping")
         if self._server:
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
