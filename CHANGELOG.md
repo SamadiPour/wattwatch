@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
+- `wattwatch import-cloud`: imports the vendor cloud's history (the WattSeek / MAXHUB Solar web app's
+  *History data*, one reading about every 5 minutes since the inverter was added) into the database, so charts
+  and daily energy start from day one instead of the day wattwatch was set up. It logs in like the web app
+  (password asked for, never stored) or takes a session token, skips every time wattwatch already has a
+  reading for, and rolls the hours up again. Only reads.
 - Dashboard nits from packwatch: table headings take their column's alignment, so numbers sit under their
   headings; a fault that is also an alarm (overtemperature) shows once in the status banner; the label/value
   tiles go two a row on tablets; the event list has a divider under its filters and its titles wrap as whole

@@ -65,6 +65,35 @@ for months and keep working after readings are pruned.
 `wattwatch db info|backup FILE|prune [--days N]|vacuum|rollup` looks after the file; all of them are safe while
 wattwatch runs (`backup` makes a consistent copy). In Docker: `docker exec wattwatch wattwatch db info`.
 
+## Importing the vendor cloud's history
+
+The vendor cloud keeps every 5-minute upload of the stick from the day the inverter was added. `wattwatch
+import-cloud` copies that into the database, so the charts and the daily energy start from day one:
+
+```bash
+wattwatch import-cloud --user you@example.com          # asks for the password; it is not stored
+docker exec -it wattwatch wattwatch import-cloud --user you@example.com   # in Docker
+```
+
+It logs in to the web app (`--host`, default `https://solar-eur.maxhub.com`; use the one you log in to),
+finds the inverter, and reads its *History data* one day at a time, from the day the inverter was added
+(`--since`, `--until`). Readings are stored with `source` = `cloud`; any time wattwatch already has a reading
+for (within 2.5 minutes) is skipped, so running it again, or over a stretch wattwatch also covers, adds nothing
+twice. The hours are rolled up again afterwards. `--dry-run` fetches and counts without storing.
+
+| Option | Use |
+|---|---|
+| `--token` or `$WATTSEEK_TOKEN` | Use a logged-in browser's session (its `x-auth-token` cookie) instead of the password, e.g. when the login wants a captcha |
+| `$WATTSEEK_PASSWORD` | The password without the prompt (scripts) |
+| `--cloud-device-id` | Pick the inverter when the account has several (they are listed) |
+| `--device` | The wattwatch device to store under (default: the config's `[[devices]]` name) |
+| `--tz` | The time zone of the cloud's times (default: this machine's; run it in the inverter's) |
+| `--json FILE…` | Read saved answers of the history request instead of the cloud |
+
+The cloud's history has no inverter state, faults or alarms, so it adds no events; time without grid is counted
+from the grid voltage as usual. Its "output" values are the load values here, and its grid power is shown with
+the opposite sign, which the import turns around.
+
 ## Exports
 
 | Format | Command | Notes |

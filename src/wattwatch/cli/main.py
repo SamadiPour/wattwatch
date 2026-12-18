@@ -12,6 +12,8 @@
   wattwatch export [options]       readings, events, daily energy or settings as CSV, JSON, JSON Lines, InfluxDB,
                                    Parquet (with wattwatch[parquet]) or a SQLite copy
   wattwatch import FILE            readings from a wattwatch CSV or JSON (Lines) export
+  wattwatch import-cloud [options] history from the vendor cloud (WattSeek / MAXHUB Solar), e.g. from before
+                                   wattwatch was set up
   wattwatch db info|backup|prune|vacuum|rollup   look after the database (safe while wattwatch runs)
 """
 
@@ -236,6 +238,84 @@ def cmd_import(args: argparse.Namespace) -> int:
     return asyncio.run(work())
 
 
+def cmd_import_cloud(args: argparse.Namespace) -> int:
+    import getpass
+
+    from .. import cloud_history as ch
+    from ..storage import Database
+    from ..storage.rollup import rollup
+    cfg = _config(args)
+    tz = ch.local_tz(args.tz)
+    device = args.device or next((d.name for d in cfg.devices if d.name), "inverter")
+    batches: list[tuple[str, list]] = []
+    if args.json:
+        for f in args.json:
+            data = json.loads(Path(f).read_text(encoding="utf-8"))
+            batches.append((f, data.get("data", []) if isinstance(data, dict) else data))
+    else:
+        client = ch.CloudClient(args.host, token=args.token or os.environ.get("WATTSEEK_TOKEN", ""))
+        try:
+            if not client.token:
+                user = args.user or input("WattSeek account (e-mail or phone): ")
+                password = os.environ.get("WATTSEEK_PASSWORD") or getpass.getpass("WattSeek password (not stored): ")
+                client.login(user, password)
+            inverters = client.inverters()
+            if args.cloud_device_id:
+                inv = next((i for i in inverters if str(i.get("deviceId")) == args.cloud_device_id),
+                           {"deviceId": args.cloud_device_id})
+            elif len(inverters) == 1:
+                inv = inverters[0]
+            else:
+                print("pick one with --cloud-device-id:" if inverters else "no inverter in this account",
+                      file=sys.stderr)
+                for i in inverters:
+                    print(f"  {i.get('deviceId')}  SN {i.get('deviceSn')}  plant {i.get('plantName')}", file=sys.stderr)
+                return 2
+            today = dt.datetime.now(tz).date()
+            start = (dt.date.fromisoformat(args.since) if args.since else
+                     ch.first_day(inv.get("createTime") or inv.get("plantCreateTime"), today - dt.timedelta(days=30)))
+            end = dt.date.fromisoformat(args.until) if args.until else today
+            print(f"inverter {inv.get('deviceSn') or inv.get('deviceId')}: {start} .. {end}", flush=True)
+            for day in ch.days(start, end):
+                series = client.day(str(inv["deviceId"]), day)
+                batches.append((day.isoformat(), series))
+                print(f"  {day}: {len(ch.parse_day(series, tz))} readings", flush=True)
+        except ch.CloudError as e:
+            print(f"cloud: {e}", file=sys.stderr)
+            return 1
+    readings = {r["ts"]: r for _, series in batches for r in ch.parse_day(series, tz)}
+    found = [readings[t] for t in sorted(readings)]
+    if not found:
+        print("nothing to import")
+        return 0
+
+    async def work() -> int:
+        db = Database(cfg.db_path)
+        await db.open()
+        try:
+            lo, hi = found[0]["ts"], found[-1]["ts"]
+            stored = sorted(r["ts"] for r in await asyncio.to_thread(
+                lambda: list(db.iter_samples_sync(device, lo - ch.SKIP_NEAR, hi + ch.SKIP_NEAR))))
+            new = list(ch.not_covered(found, stored))
+            first, last = dt.datetime.fromtimestamp(lo, tz), dt.datetime.fromtimestamp(hi, tz)
+            span = f"{first:%Y-%m-%d %H:%M} .. {last:%Y-%m-%d %H:%M}"
+            print(f"{len(found)} cloud readings ({span}); {len(found) - len(new)} already covered, {len(new)} new")
+            if args.dry_run or not new:
+                return 0
+            if device not in {d["id"] for d in await db.devices()}:
+                await db.upsert_device(device, device)
+            for r in new:
+                db.add_sample(device, r)
+            await db.flush()
+            hours = await rollup(db, device, since=new[0]["ts"] - 3600, until=new[-1]["ts"] + 3600)
+            print(f"imported {len(new)} reading(s) into {cfg.db_path} as device {device!r}; {hours} hour(s) rolled up")
+            return 0
+        finally:
+            await db.close()
+
+    return asyncio.run(work())
+
+
 def cmd_decode(args: argparse.Namespace) -> int:
     text = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
     message = stick.parse(text.encode())
@@ -393,6 +473,22 @@ def main(argv: list[str] | None = None) -> int:
     im.add_argument("-c", "--config")
     im.add_argument("--device", help="store them under this inverter (default: the file's device_id)")
     im.set_defaults(func=cmd_import)
+
+    ic = sub.add_parser("import-cloud", help="history from the vendor cloud (WattSeek / MAXHUB Solar web app)")
+    ic.add_argument("-c", "--config")
+    ic.add_argument("--host", default="https://solar-eur.maxhub.com",
+                    help="the web app you log in to (default: the EU one)")
+    ic.add_argument("--user", help="account; asked for if missing")
+    ic.add_argument("--token", help="session token (the x-auth-token cookie of a logged-in browser) instead of a login;"
+                    " or $WATTSEEK_TOKEN. The password can also come from $WATTSEEK_PASSWORD")
+    ic.add_argument("--since", help="first day, YYYY-MM-DD (default: the day the inverter was added)")
+    ic.add_argument("--until", help="last day, YYYY-MM-DD (default: today)")
+    ic.add_argument("--cloud-device-id", help="the cloud's inverter id, when the account has several")
+    ic.add_argument("--device", help="store under this wattwatch device (default: the config's device name)")
+    ic.add_argument("--tz", help="the time zone the cloud's times are in (default: this machine's)")
+    ic.add_argument("--json", nargs="+", metavar="FILE", help="read saved history answers instead of the cloud")
+    ic.add_argument("--dry-run", action="store_true", help="fetch and count, store nothing")
+    ic.set_defaults(func=cmd_import_cloud)
 
     d = sub.add_parser("decode", help="decode a stick message (JSON)")
     d.add_argument("file", nargs="?")
