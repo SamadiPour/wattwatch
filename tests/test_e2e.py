@@ -49,6 +49,7 @@ def make_cfg(tmp_path, certs, mode: str, cloud_port: int, **poll) -> config.Conf
     cfg.cloud = config.Cloud(mode=mode, host="127.0.0.1", port=cloud_port, verify_tls=False)
     cfg.poll = config.Poll(interval=poll.get("interval", 0.3), medium_every=0, slow_every=0, settle_seconds=0.1)
     cfg.devices = [config.Device("*", "inverter")]
+    cfg.web = config.Web(enabled=False)
     return cfg
 
 

@@ -37,6 +37,7 @@ path = "wattwatch.db"        # relative to data_dir
 sample_interval = 0          # keep at most one reading per N seconds; 0 = every reading
 retention_days = 0           # delete readings older than this; 0 = never. Hourly summaries always stay
 event_retention_days = 0
+raw_retention_days = 3       # raw stick and cloud messages, for debugging; 0 = not stored
 
 [mqtt]                       # publish readings, with Home Assistant discovery
 enabled = false
@@ -53,7 +54,7 @@ retain = true
 cloud_mode_control = false   # true adds a "Cloud relay mode" select in Home Assistant
 
 [web]                        # dashboard, REST API, live stream, /metrics, /healthz (example: on, this machine only)
-enabled = true               # default when the section is missing: false
+enabled = true
 listen = "127.0.0.1:8080"    # "0.0.0.0:8080" for the whole network
 token = "${WATTWATCH_TOKEN}" # changes (the cloud relay mode) need it; with no token only a loopback listener
                              # accepts changes, and only from requests that did not come through a proxy
@@ -68,4 +69,21 @@ ntfy = ""                    # e.g. "https://ntfy.sh/your-topic"
 stick_offline_minutes = 15
 cloud_down_minutes = 30
 stale_minutes = 15
-on = ["stick", "cloud", "guard", "cloud_dropped", "fault", "alarm", "stale"]
+on = ["stick", "cloud", "guard", "cloud_dropped", "fault", "alarm", "stale", "rules"]
+builtin_rules = true         # battery low / almost empty, overloaded, hot (see docs/configuration.md)
+
+# [[alerts.rules]]           # your own: fires when `when` has held for `for`
+# name = "Long outage, battery getting low"
+# when = "grid_voltage < 90 and battery_soc < 40"
+# for = "5m"
+# severity = "warning"       # info | warning | critical
+# repeat = "1h"              # "0" = once
+
+[influxdb]                   # every reading and event, as line protocol
+enabled = false
+url = "http://127.0.0.1:8086"
+version = 2                  # 2: org, bucket, token; 1: database, username, password
+org = ""
+bucket = "wattwatch"
+token = ""
+measurement = "inverter"

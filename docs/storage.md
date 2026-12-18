@@ -12,10 +12,14 @@ with any SQLite tool: the `sqlite3` shell, DB Browser for SQLite, Datasette, pan
 | `samples` | reading | ts, source (`poll`, `upload`, `cloud`), inverter_state, charge_stage, faults and alarms (JSON arrays), fault_code, alarm_code, problem, then one REAL column per measured value: grid, load, output, battery, BMS, PV, energy counters, temperatures (names as in [api.md](api.md)) |
 | `config_history` | change of the inverter's settings | ts, kind (`settings`), data (JSON), hash |
 | `events` | event | ts, kind, severity (`info`, `warning`, `critical`), message, data (JSON, with `at`: the main values at that moment) |
+| `raw_frames` | message between the stick, wattwatch and the cloud | ts, direction (`stick`, `cloud`, `local`), kind (`upload`, `replay`, `answer`, `stick:<request>`, `reply:<request>`, the cloud's method; `own` for wattwatch's own reads, stored only with `raw_own`), topic, data. Kept `raw_retention_days` (3) |
 | `rollup_hourly` | inverter and local clock hour | n; average, minimum and maximum of grid, load, output, battery and PV power, battery charge and voltage, grid voltage and frequency, load percentage and three temperatures; energy (below); `grid_off_s` |
 | `kv` | runtime value | reserved |
 
-Times are Unix epoch seconds (UTC). The `samples` columns follow the register map: a register added to
+Times are Unix epoch seconds (UTC). After a disconnect the stick replays the uploads it buffered, each with
+the time it took it; wattwatch learns the stick's clock from its live answers and stores those readings at
+that time (`source` = `replay`), then rolls their hours up again, so a gap in the stick's connection is
+filled. They never become the current reading. The `samples` columns follow the register map: a register added to
 wattwatch later gets its column the next time wattwatch starts. Settings are not repeated in every reading;
 a new `config_history` row is written only when one of them changes, and the change becomes a `settings` event.
 

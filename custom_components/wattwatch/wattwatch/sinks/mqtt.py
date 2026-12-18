@@ -42,6 +42,9 @@ TEXT_SENSORS: tuple[tuple[str, str, str, bool], ...] = (
     ("faults", "Faults", "mdi:alert-octagon", False),
     ("alarms", "Alarms", "mdi:alert", False),
     ("inverter_state_code", "Inverter state code", "mdi:numeric", True),
+    ("firmware_version", "Firmware version", "mdi:chip", True),
+    ("protocol_version", "Protocol version", "mdi:file-document-outline", True),
+    ("inverter_serial", "Serial number", "mdi:identifier", True),
     ("fault_code", "Fault code", "mdi:numeric", True),
     ("alarm_code", "Alarm code", "mdi:numeric", True),
     *((s.key, s.name, "mdi:cog", True) for s in registers.ENUM_SETTINGS),
@@ -68,6 +71,7 @@ class MqttSink:
         self.state = "stopped"
         self.error: str | None = None
         self.published = 0
+        self.enabled = True  # switched at runtime (API, dashboard); off: nothing is published
         self._task: asyncio.Task | None = None
         self._announced: set[str] = set()
 
@@ -130,6 +134,8 @@ class MqttSink:
             await asyncio.sleep(15)
 
     async def _pub(self, topic: str, payload: dict[str, Any] | str, retain: bool | None = None) -> None:
+        if not self.enabled:
+            return
         if not self.client or not self.client.connected:
             return
         data = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))

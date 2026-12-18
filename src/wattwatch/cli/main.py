@@ -5,7 +5,13 @@
   wattwatch cert DIR               make a self-signed certificate for the stick-facing TLS listener
   wattwatch config                 print an example config
   wattwatch decode [FILE]          decode a stick message (JSON) from a file or stdin
-  wattwatch export [options]       readings, events, daily energy or settings as CSV, JSON, JSON Lines, InfluxDB
+  wattwatch config check|show      validate a config (rules included); print it with secrets hidden
+  wattwatch demo [--port 8090]     the dashboard with a simulated inverter and made-up history
+  wattwatch last [--device ID]     the latest stored reading
+  wattwatch events [--since 1d]    stored events
+  wattwatch export [options]       readings, events, daily energy or settings as CSV, JSON, JSON Lines, InfluxDB,
+                                   Parquet (with wattwatch[parquet]) or a SQLite copy
+  wattwatch import FILE            readings from a wattwatch CSV or JSON (Lines) export
   wattwatch db info|backup|prune|vacuum|rollup   look after the database (safe while wattwatch runs)
 """
 
@@ -77,6 +83,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_listen(args: argparse.Namespace) -> int:
     _logging(args.log_level or "info")
     cfg = config.Config(data_dir=args.data_dir)
+    cfg.web = config.Web(enabled=False)
+    cfg.storage = config.Storage(enabled=False)
     cfg.server = config.Server(listen=args.listen, tls=not args.plain, certfile=args.cert or "",
                                keyfile=args.key or "")
     cfg.cloud.mode = args.cloud
@@ -121,9 +129,111 @@ def cmd_cert(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_config(_args: argparse.Namespace) -> int:
-    print(resources.files("wattwatch.cli").joinpath("example.toml").read_text(encoding="utf-8"), end="")
+SECRET = ("token", "password", "secret")
+
+
+def _masked(value):
+    if isinstance(value, dict):
+        return {k: ("***" if v and any(s in k for s in SECRET) else _masked(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return value
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    action = args.action or "example"
+    if action == "example":
+        print(resources.files("wattwatch.cli").joinpath("example.toml").read_text(encoding="utf-8"), end="")
+        return 0
+    path = args.config or os.environ.get("WATTWATCH_CONFIG") or "wattwatch.toml"
+    try:
+        cfg = config.load(path)
+        from ..core.alerts import BUILTIN
+        from ..core.expr import Expression
+        rules = [*(BUILTIN if cfg.alerts.builtin_rules else ()), *cfg.alerts.rules]
+        for r in rules:
+            Expression(r.when)
+    except (OSError, ValueError, TypeError) as e:
+        print(f"{path}: {e}", file=sys.stderr)
+        return 2
+    if action == "show":
+        import dataclasses
+        print(json.dumps(_masked(dataclasses.asdict(cfg)), indent=2))
+        return 0
+    print(f"{path}: OK. {len(cfg.devices) or 'any'} inverter(s), cloud mode {cfg.cloud.mode}, {len(rules)} alert "
+          f"rule(s), storage {'at ' + cfg.db_path if cfg.storage.enabled else 'off'}, "
+          f"web {'on ' + cfg.web.listen if cfg.web.enabled else 'off'}")
     return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    import tempfile
+
+    from ..simulator import run_demo
+    _logging(args.log_level or "warning")
+    data = Path(args.data or tempfile.mkdtemp(prefix="wattwatch-demo-"))
+    data.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(run_demo(data, args.port, args.days, args.listen))
+    return 0
+
+
+def cmd_last(args: argparse.Namespace) -> int:
+    cfg = _config(args)
+
+    async def work(db) -> int:
+        devices = [args.device] if args.device else [d["id"] for d in await db.devices()]
+        for dev in devices:
+            r = await db.latest(dev)
+            if not r:
+                print(f"{dev}: no reading")
+                continue
+            print(f"{dev} at {dt.datetime.fromtimestamp(r['ts']).isoformat(timespec='seconds')} ({r['source']})")
+            for k, v in r.items():
+                if k in ("ts", "source", "device_id"):
+                    continue
+                reg = registers.BY_KEY.get(k)
+                print(f"  {k:32} {v}{' ' + reg.unit if reg and reg.unit else ''}")
+        return 0
+
+    return asyncio.run(_with_db(cfg, work))
+
+
+def cmd_events(args: argparse.Namespace) -> int:
+    cfg = _config(args)
+
+    async def work(db) -> int:
+        rows = await db.events(args.device, _when(args.since, 0.0), None, args.limit, (), args.severity)
+        for e in reversed(rows):
+            when = dt.datetime.fromtimestamp(e["ts"]).isoformat(timespec="seconds")
+            print(f"{when} {e['severity']:8} {e['device_id']} {e['kind']}: {e['message']}")
+        return 0
+
+    return asyncio.run(_with_db(cfg, work))
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    from ..storage import Database
+    from ..storage.export import read_file
+    cfg = _config(args)
+
+    async def work() -> int:
+        db = Database(cfg.db_path)
+        await db.open()
+        try:
+            n = 0
+            for device, reading in read_file(args.file):
+                db.add_sample(args.device or device or "inverter", reading)
+                n += 1
+            await db.flush()
+            from ..storage.rollup import rollup_all
+            await rollup_all(db)
+        finally:
+            await db.close()
+        print(f"imported {n} reading(s) into {cfg.db_path}")
+        return 0
+
+    return asyncio.run(work())
 
 
 def cmd_decode(args: argparse.Namespace) -> int:
@@ -252,7 +362,37 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--force", action="store_true")
     c.set_defaults(func=cmd_cert)
 
-    sub.add_parser("config", help="print an example config").set_defaults(func=cmd_config)
+    cf = sub.add_parser("config", help="print an example config; check or show one")
+    cf.add_argument("action", nargs="?", choices=["example", "check", "show"])
+    cf.add_argument("-c", "--config")
+    cf.set_defaults(func=cmd_config)
+
+    de = sub.add_parser("demo", help="the dashboard with a simulated inverter (made-up data)")
+    de.add_argument("--port", type=int, default=8090)
+    de.add_argument("--listen", default="127.0.0.1")
+    de.add_argument("--days", type=float, default=14)
+    de.add_argument("--data", help="directory for the demo database (default: a new temporary one)")
+    de.add_argument("--log-level")
+    de.set_defaults(func=cmd_demo)
+
+    la = sub.add_parser("last", help="the latest stored reading")
+    la.add_argument("-c", "--config")
+    la.add_argument("--device")
+    la.set_defaults(func=cmd_last)
+
+    ev = sub.add_parser("events", help="stored events")
+    ev.add_argument("-c", "--config")
+    ev.add_argument("--device")
+    ev.add_argument("--since", help="7d, 12h, an ISO date/time or epoch seconds (default: everything)")
+    ev.add_argument("--severity", default="info", choices=["info", "warning", "critical"])
+    ev.add_argument("--limit", type=int, default=100)
+    ev.set_defaults(func=cmd_events)
+
+    im = sub.add_parser("import", help="readings from a wattwatch CSV, JSON or JSON Lines export")
+    im.add_argument("file")
+    im.add_argument("-c", "--config")
+    im.add_argument("--device", help="store them under this inverter (default: the file's device_id)")
+    im.set_defaults(func=cmd_import)
 
     d = sub.add_parser("decode", help="decode a stick message (JSON)")
     d.add_argument("file", nargs="?")

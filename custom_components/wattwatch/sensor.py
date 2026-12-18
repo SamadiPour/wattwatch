@@ -18,6 +18,8 @@ from .wattwatch.protocol import registers
 TEXT: tuple[tuple[str, str, bool], ...] = (
     ("inverter_state", "Inverter state", False),
     ("charge_stage", "Charge stage", False),
+    ("firmware_version", "Firmware version", True),
+    ("protocol_version", "Protocol version", True),
     ("faults", "Faults", False),
     ("alarms", "Alarms", False),
     *((s.key, s.name, True) for s in registers.ENUM_SETTINGS),

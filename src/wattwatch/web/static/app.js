@@ -957,6 +957,11 @@ function describeEvent(e) {
     case 'app':
       title = msg;
       break;
+    case 'alert':
+      if (d.state === 'resolved') { title = `Resolved: ${d.rule}`; tone = 'good'; }
+      else { title = d.state === 'repeat' ? `${d.rule} (still)` : d.rule || title; tone = e.severity === 'critical' ? 'crit' : 'warn';
+        note = msg.includes(': ') ? msg.split(': ').slice(1).join(': ') : null; }
+      break;
   }
   if (e.severity === 'critical') tone = 'crit';
   else if (e.severity === 'warning' && (tone === 'neutral' || tone === 'good')) tone = 'warn';
@@ -1001,7 +1006,8 @@ function socTile(r) {
   return h('div', {class: 'tile tile-soc'}, ring, h('div', null, h('div', {class: 'tile-label'}, 'Battery'),
     h('div', {class: `tile-sub level-word ${isNum(b) && b <= -ACTIVE_W ? 'ok-text' : isNum(b) && b >= ACTIVE_W ? 'warn-text' : ''}`}, cap(battWords(b))),
     h('div', {class: 'tile-sub'}, `${fmtU(r.battery_voltage, 1, 'V')} · ${fmtU(isNum(r.battery_current) ? Math.abs(r.battery_current) : null, 1, 'A')}`),
-    h('div', {class: 'tile-sub'}, isNum(r.bms_soc) || isNum(r.bms_temperature) ? `BMS ${fmtU(r.bms_soc, 0, '%')} · ${fmtU(r.bms_temperature, 1, '°C')}` : null)));
+    h('div', {class: 'tile-sub'}, isNum(r.bms_soc) || isNum(r.bms_temperature) ? `BMS ${fmtU(r.bms_soc, 0, '%')} · ${fmtU(r.bms_temperature, 1, '°C')}` : null),
+    h('div', {class: 'tile-sub', title: 'The current the battery\'s BMS allows right now'}, isNum(r.bms_charge_current_limit) ? `Limits: charge ${fmtU(r.bms_charge_current_limit, 0, 'A')} · discharge ${fmtU(r.bms_discharge_current_limit, 0, 'A')}` : null)));
 }
 
 function renderTiles(r) {
@@ -1466,7 +1472,7 @@ function energyView(main) {
 
 /* ----------------------------------------------------------------------------- events */
 
-const KNOWN_KINDS = ['grid', 'state', 'charge', 'fault', 'alarm', 'settings', 'link', 'cloud', 'guard', 'app'];
+const KNOWN_KINDS = ['grid', 'state', 'charge', 'fault', 'alarm', 'alert', 'settings', 'link', 'cloud', 'guard', 'app'];
 function eventsView(main) {
   const f = {severity: store.get('ev.severity') || 'info', kind: '', device: ''};
   const list = h('ul', {class: 'events'});
@@ -1564,7 +1570,7 @@ function cloudCard(d) {
 const SOURCE_WORDS = {poll: 'wattwatch\'s own read', upload: 'the stick\'s periodic upload', cloud: 'an answer to the cloud (e.g. the app\'s Refresh)'};
 const SETTING_ORDER = ['output_priority', 'operating_mode', 'charging_priority', 'ac_charging_current', 'constant_charge_voltage', 'float_charge_voltage',
   'back_to_grid_voltage', 'back_to_battery_voltage', 'grid_low_voltage', 'grid_high_voltage'];
-const settingName = (k) => (S.registers?.[k]?.name || humanize(k)).replace(/ \(setting\)$/, '');
+const settingName = (k) => (k.startsWith('0x') ? `Register ${k}` : (S.registers?.[k]?.name || humanize(k)).replace(/ \(setting\)$/, ''));
 /** A reading value with its register's unit and precision. */
 const regValue = (k, v) => {
   const m = S.registers?.[k];
@@ -1587,7 +1593,8 @@ function valueGroups(r) {
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push([m.name, regValue(k, r?.[k])]);
   }
-  groups.set('Status', [['State', stateWord(r?.inverter_state)], ['State code', r?.inverter_state_code ?? DASH], ['Charge stage', words(r?.charge_stage)],
+  groups.set('Status', [['Firmware', r?.firmware_version ?? DASH], ['Protocol', r?.protocol_version ?? DASH],
+    ['State', stateWord(r?.inverter_state)], ['State code', r?.inverter_state_code ?? DASH], ['Charge stage', words(r?.charge_stage)],
     ['Faults', r?.faults ? r.faults.join(', ') || 'none' : DASH], ['Fault code', r?.fault_code ?? DASH], ['Alarms', r?.alarms ? r.alarms.join(', ') || 'none' : DASH],
     ['Alarm code', r?.alarm_code ?? DASH], ['Reading from', SOURCE_WORDS[r?.source] || r?.source || DASH], ['Time', r?.ts ? fmtTime(r.ts) : DASH]]);
   return h('div', {class: 'kv-groups'}, [...groups].map(([g, rows]) => h('div', {class: 'kv-group'}, h('h3', null, g), kvTable(rows))));
@@ -1599,9 +1606,30 @@ function inverterView(main) {
   const id = enc(d.id);
   const identity = h('div'), stick = h('div'), settings = h('div'), history = h('div'), all = h('div');
   const cloud = cloudCard(d);
+  const readResult = h('div', {class: 'read-result'});
+  const READS = [['live', 'Live values'], ['counters', 'Energy counters'], ['settings', 'Settings'], ['all', 'Everything']];
+  const readButtons = READS.map(([what, text]) => h('button', {type: 'button', class: 'btn', 'data-what': what, onclick: () => readNow(what)}, text));
+  async function readNow(what) {
+    for (const b of readButtons) b.disabled = true;
+    const btn = readButtons.find((b) => b.dataset.what === what);
+    btn.classList.add('is-busy');
+    readResult.replaceChildren(h('p', {class: 'muted', role: 'status'}, 'Reading… this can take a few seconds.'));
+    try {
+      const x = await api(`/devices/${id}/read`, {method: 'POST', body: {what}});
+      if (x.reading) S.readings[d.id] = {device_id: d.id, ...x.reading};
+      readResult.replaceChildren(h('p', {class: 'ok-text', role: 'status'}, `Read at ${fmtTime(now(), 'timeS')}`));
+      draw();
+    } catch (e) {
+      readResult.replaceChildren(h('p', {class: 'crit-text', role: 'alert'}, e.message));
+    } finally {
+      for (const b of readButtons) b.disabled = false;
+      btn.classList.remove('is-busy');
+    }
+  }
   main.append(h('div', {class: 'page-head'}, h('h1', null, `Inverter · ${d.name}`)),
     cloud.el,
     h('div', {class: 'two-col'}, card({title: 'Identity'}, identity), card({title: 'Wi-Fi stick'}, stick)),
+    card({title: 'Read now', sub: 'Ask the inverter for fresh values now. Reads only: wattwatch never writes to the inverter.'}, h('div', {class: 'btn-row'}, readButtons), readResult),
     h('div', {class: 'two-col'},
       card({title: 'Settings', sub: 'wattwatch only reads these (every 15 minutes); change them in the WattSeek app.'}, settings),
       card({title: 'Settings history', sub: 'A new entry is stored only when something changed.'}, history)),
@@ -1609,7 +1637,8 @@ function inverterView(main) {
 
   function draw() {
     const x = dev() || d, st = x.status || {}, r = S.readings[d.id];
-    identity.replaceChildren(kvTable([['Name', x.name], ['Serial number', st.inverter_sn || DASH], ['Stick ID', x.stick_id ? h('code', {class: 'wrap'}, x.stick_id) : DASH],
+    identity.replaceChildren(kvTable([['Name', x.name], ['Serial number', st.inverter_sn || r?.inverter_serial || DASH],
+      ['Firmware', r?.firmware_version ?? DASH], ['Protocol', r?.protocol_version ?? DASH], ['Stick ID', x.stick_id ? h('code', {class: 'wrap'}, x.stick_id) : DASH],
       ['State', statePill(devState(x))], ['Inverter state', stateWord(r?.inverter_state)], ['Operating mode', r?.operating_mode ?? DASH],
       ['Last reading', r?.ts ? [timeAgo(r.ts), ' · ', SOURCE_WORDS[r.source] || r.source] : DASH], ['First seen', x.first_seen ? fmtTime(x.first_seen) : DASH]]));
     stick.replaceChildren(kvTable([['Connected', st.stick_connected ? h('span', {class: 'ok-text'}, 'yes') : h('span', {class: 'crit-text'}, 'no')],
@@ -1619,8 +1648,11 @@ function inverterView(main) {
       ['Reads', `${fmt(st.polls_ok, 0)} ok${st.polls_failed ? ` · ${fmt(st.polls_failed, 0)} failed` : ''}`],
       ['Requests', `${fmt(st.requests, 0)}${st.request_errors ? ` · ${fmt(st.request_errors, 0)} without answer` : ''}`],
       ['Answers kept local', fmt(st.kept_local, 0)]]));
-    settings.replaceChildren(r && SETTING_ORDER.some((k) => r[k] != null) ? kvTable(SETTING_ORDER.map((k) => [settingName(k), settingValue(k, r[k])]))
-      : empty('Not read yet.', 'Settings are read every 15 minutes.'));
+    const rawSettings = Object.entries(r?.settings_raw || {});
+    settings.replaceChildren(...(r && SETTING_ORDER.some((k) => r[k] != null) ? [kvTable(SETTING_ORDER.map((k) => [settingName(k), settingValue(k, r[k])])),
+      rawSettings.length ? h('details', {class: 'more'}, h('summary', null, `Other settings registers (${rawSettings.length}, not named yet)`),
+        kvTable(rawSettings.map(([k, v]) => [k, `${v} (0x${v.toString(16).toUpperCase().padStart(4, '0')})`]))) : null].filter(Boolean)
+      : [empty('Not read yet.', 'Settings are read every 15 minutes.')]));
     all.replaceChildren(r ? valueGroups(r) : empty('No reading yet.'));
   }
   async function loadHistory() {
@@ -1629,7 +1661,7 @@ function inverterView(main) {
       const rows = cfg.history || [];
       history.replaceChildren(rows.length ? h('ul', {class: 'history-list'}, rows.map((x, i) => {
         const older = rows[i + 1]?.data;
-        const changes = older ? Object.keys(x.data).filter((k) => older[k] !== x.data[k])
+        const changes = older ? Object.keys(x.data).filter((k) => older[k] !== x.data[k] && !(k.startsWith('0x') && !(k in older)))
           .map((k) => `${settingName(k)}: ${settingValue(k, older[k])} → ${settingValue(k, x.data[k])}`) : null;
         return h('li', null, h('b', null, older ? 'Changed' : 'First read'), ' ', timeAgo(x.ts), h('span', {class: 'muted'}, ` · ${fmtTime(x.ts)}`),
           changes?.length ? h('ul', {class: 'changes'}, changes.map((c) => h('li', null, c))) : null);
@@ -1717,7 +1749,35 @@ function storageTable(s) {
 
 function systemView(main) {
   const o = S.overview || {};
-  const access = h('div'), storage = h('div', null, h('p', {class: 'muted'}, 'Loading'));
+  const access = h('div'), storage = h('div', null, h('p', {class: 'muted'}, 'Loading')), sinks = h('div'), rulesBox = h('div');
+  function drawSinks() {
+    const entries = Object.entries(S.overview?.sinks || {});
+    sinks.replaceChildren(entries.length ? h('ul', {class: 'toggles'}, entries.map(([name, x]) => {
+      const id = `sink-${name}`;
+      const input = h('input', {type: 'checkbox', role: 'switch', id, checked: !!x.enabled});
+      input.addEventListener('change', async () => {
+        input.disabled = true;
+        try {
+          await api(`/sinks/${enc(name)}`, {method: 'PUT', body: {enabled: input.checked}});
+          x.enabled = input.checked;
+          toast(`${humanize(name)} ${input.checked ? 'switched on' : 'switched off'}.`, 'ok');
+        } catch { input.checked = !input.checked; } finally { input.disabled = false; }
+      });
+      const facts = [x.broker || x.url, x.state, isNum(x.published) && `${fmt(x.published, 0)} published`, isNum(x.written) && `${fmt(x.written, 0)} written`,
+        x.buffered ? `${fmt(x.buffered, 0)} waiting` : null, x.error && `error: ${x.error}`].filter(Boolean).join(' · ');
+      return h('li', null, h('div', null, h('label', {for: id, class: 'toggle-name'}, name === 'mqtt' ? 'MQTT (Home Assistant)' : name === 'influxdb' ? 'InfluxDB' : humanize(name)),
+        facts ? h('p', {class: 'muted small'}, facts) : null), h('span', {class: 'switch'}, input, h('span', {class: 'switch-ui', 'aria-hidden': 'true'})));
+    })) : empty('No outputs configured.', 'Enable [mqtt] (Home Assistant discovery) or [influxdb] in the config file; they show up here to switch on and off.'));
+  }
+  function drawRules() {
+    const rules = S.overview?.rules || [];
+    rulesBox.replaceChildren(rules.length ? h('div', {class: 'table-wrap'}, h('table', {class: 'grid'},
+      h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Repeat', 'Severity', 'Active on'].map((t) => h('th', {scope: 'col'}, t)))),
+      h('tbody', null, rules.map((r) => h('tr', {class: r.active?.length ? 'is-up' : ''}, h('th', {scope: 'row'}, r.name, r.builtin ? h('span', {class: 'muted small'}, ' · built in') : null),
+        h('td', null, h('code', null, r.when)), h('td', null, r.for), h('td', null, r.repeat === '0' ? DASH : r.repeat),
+        h('td', null, chip(r.severity, r.severity === 'critical' ? 'chip-crit' : r.severity === 'warning' ? 'chip-warn' : '')),
+        h('td', null, r.active?.length ? h('span', {class: 'chips'}, r.active.map((x) => chip(devName(x), 'chip-crit'))) : h('span', {class: 'muted'}, 'not active'))))))) : empty('No alert rules.'));
+  }
   const yes = (v) => (v ? h('span', {class: 'ok-text'}, 'on') : h('span', {class: 'muted'}, 'off'));
   function drawAccess() {
     const a = S.auth || {};
@@ -1737,7 +1797,7 @@ function systemView(main) {
       token ? h('button', {type: 'button', class: 'btn btn-quiet', onclick: (e) => { input.value = ''; save(e); }}, 'Forget') : null),
     h('p', {class: 'muted small'}, 'The token is kept in this browser only (local storage) and sent with change requests. The only change this dashboard can make is the cloud relay mode; nothing here can change the inverter.'));
   }
-  const srv = o.server || {}, poll = o.poll || {}, st = o.storage || {}, al = o.alerts || {}, mqtt = o.sinks?.mqtt;
+  const srv = o.server || {}, poll = o.poll || {}, st = o.storage || {}, al = o.alerts || {};
   const theme = segmented('theme-pick', [['auto', 'Match system'], ['light', 'Light'], ['dark', 'Dark']], root.dataset.theme || 'auto', setTheme, 'Theme');
   main.append(h('div', {class: 'page-head'}, h('h1', null, 'System')),
     h('div', {class: 'two-col'},
@@ -1748,17 +1808,20 @@ function systemView(main) {
       card({title: 'Appearance'}, theme)),
     h('div', {class: 'two-col'},
       card({title: 'Database', sub: st.enabled ? `Readings kept ${st.retention_days ? `${fmt(st.retention_days, 0)} days` : 'forever'}; hourly summaries always. ${st.sample_interval ? `At most one reading every ${fmt(st.sample_interval, 0)} s.` : 'Every reading is stored.'}` : null}, storage),
-      card({title: 'Outputs'}, kvTable([['MQTT', mqtt ? `${mqtt.state}${mqtt.broker ? ' · ' + mqtt.broker : ''}` : 'off'], mqtt && ['Messages published', fmt(mqtt.published, 0)],
-        mqtt?.error && ['MQTT error', h('span', {class: 'crit-text'}, mqtt.error)], ['Prometheus', h('a', {href: 'metrics'}, '/metrics')], ['Health', h('a', {href: 'healthz'}, '/healthz')]]))),
+      card({title: 'Outputs', sub: 'Switch a configured output on or off without a restart. The database always keeps recording.'}, sinks,
+        kvTable([['Prometheus', h('a', {href: 'metrics'}, '/metrics')], ['Health', h('a', {href: 'healthz'}, '/healthz')]]))),
+    card({title: 'Alert rules', sub: 'Built-in rules plus [[alerts.rules]] from the config file. A rule is active while its condition holds.'}, rulesBox),
     card({title: 'Alerts', sub: 'Sent once when a problem starts and once when it clears.'}, kvTable([['Telegram', yes(al.telegram)], ['Webhook', yes(al.webhook)], ['ntfy', yes(al.ntfy)],
       ['Alerts on', al.on?.length ? h('span', {class: 'chips'}, al.on.map((k) => chip(humanize(k)))) : 'none'],
       ['Stick offline', isNum(al.stick_offline_minutes) ? `after ${fmt(al.stick_offline_minutes, 0)} min` : DASH], ['Cloud relay down', isNum(al.cloud_down_minutes) ? `after ${fmt(al.cloud_down_minutes, 0)} min` : DASH],
       ['No fresh readings', isNum(al.stale_minutes) ? `after ${fmt(al.stale_minutes, 0)} min` : DASH]])),
     card({title: 'Access'}, access));
-  drawAccess();
+  drawAccess(); drawSinks(); drawRules();
+  let lastSys = JSON.stringify([S.overview?.sinks, S.overview?.rules]);
   if (st.enabled) api('/stats', {quiet: true}).then((s2) => storage.replaceChildren(storageTable(s2))).catch(() => storage.replaceChildren(empty('Could not load the database figures.')));
   else storage.replaceChildren(empty('Storage is off.', 'Set [storage] enabled = true to keep history, energy and events.'));
-  return {};
+  // redraw only when something changed, so a focused switch keeps its focus
+  return {devices() { const n = JSON.stringify([S.overview?.sinks, S.overview?.rules]); if (n !== lastSys) { lastSys = n; drawSinks(); drawRules(); } }};
 }
 
 /* =========================================================================== router */

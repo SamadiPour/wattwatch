@@ -179,3 +179,32 @@ async def test_prune_keeps_rollups(db):
     assert (await db.prune(30, 0)) == {"samples": 1}
     st = await db.stats()
     assert st["samples"] == 1 and st["rollup_hourly"] == 1
+
+
+async def test_import_round_trip_and_influx_sink(db, tmp_path):
+    from types import SimpleNamespace
+
+    from wattwatch.config import Influx
+    from wattwatch.core.bus import Bus
+    from wattwatch.sinks.influx import InfluxSink
+
+    now = time.time()
+    for i in range(3):
+        db.add_sample("inverter", reading(now - 300 + i * 60, faults=["A"] if i else []))
+    out = tmp_path / "x.csv"
+    await ex.export(db, "csv", "samples", path=out)
+    back = list(ex.read_file(out))
+    assert len(back) == 3 and back[0][0] == "inverter" and back[1][1]["faults"] == ["A"]
+    assert back[0][1]["grid_power"] == 500 and isinstance(back[0][1]["grid_power"], int)
+    jl = tmp_path / "x.jsonl"
+    await ex.export(db, "jsonl", "samples", path=jl)
+    assert [r["ts"] for _, r in ex.read_file(jl)] == [r["ts"] for _, r in back]
+
+    sink = InfluxSink(SimpleNamespace(bus=Bus()), Influx(measurement="inv"))
+    sink._on_reading(("inverter", reading(now)))
+    sink._on_event(("inverter", "grid", 'Grid "lost"', {"severity": "warning"}))
+    assert sink.buffer[0].startswith("inv,device=inverter ") and "grid_power=500.0" in sink.buffer[0]
+    assert sink.buffer[1].startswith("inv_events,device=inverter,kind=grid,severity=warning ")
+    sink.enabled = False
+    sink._on_reading(("inverter", reading(now)))
+    assert len(sink.buffer) == 2

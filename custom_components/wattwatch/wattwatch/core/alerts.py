@@ -1,8 +1,10 @@
 """Alerts: stick offline, cloud relay down, stale readings, inverter faults and alarms, the read-only guard
-blocking something, and (readonly mode) the cloud sending something that was dropped.
+blocking something, (readonly mode) the cloud sending something that was dropped, and rules: expressions
+over the reading that fire after holding for a while (built-in ones plus [[alerts.rules]]; the rule engine
+and expression language come from packwatch, SamadiPour/packwatch, MIT).
 
 Destinations: Telegram, a JSON webhook and ntfy. Each problem alerts once when it starts and once when it
-clears.
+clears; a rule can also repeat while it holds.
 """
 
 from __future__ import annotations
@@ -10,16 +12,67 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from ..config import Rule as RuleConfig
+from .expr import Expression
 
 if TYPE_CHECKING:
     from ..config import Alerts as AlertsConfig
     from .app import App
 
 log = logging.getLogger(__name__)
+
+# Built-in rules (alerts.builtin_rules); [[alerts.rules]] add to them.
+BUILTIN: tuple[RuleConfig, ...] = (
+    RuleConfig("Battery low", "battery_soc < 20", "2m", "warning", "1h"),
+    RuleConfig("Battery almost empty", "battery_soc < 10", "1m", "critical", "30m"),
+    RuleConfig("Inverter overloaded", "load_percentage > 90", "1m", "warning", "1h"),
+    RuleConfig("Inverter hot", "inverter_temperature > 75", "2m", "warning", "1h"),
+)
+
+
+def parse_duration(text: str | float | int) -> float:
+    if isinstance(text, int | float):
+        return float(text)
+    total = 0.0
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([smhd]?)", text.strip()):
+        total += float(num) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    return total
+
+
+@dataclass
+class RuleState:
+    since: float | None = None
+    active: bool = False
+    last_sent: float = 0.0
+
+
+@dataclass
+class Rule:
+    cfg: RuleConfig
+    expr: Expression
+    for_s: float
+    repeat_s: float
+    state: dict[str, RuleState] = field(default_factory=dict)
+
+
+def rule_details(rule: Rule, reading: dict[str, Any]) -> str:
+    """What made a rule fire, in words: the values it looked at."""
+    parts = []
+    for name in sorted(rule.expr.names):
+        v = reading.get(name)
+        if isinstance(v, list):
+            if v:
+                parts.append(", ".join(map(str, v)))
+        elif v is not None:
+            parts.append(f"{name} {v:g}" if isinstance(v, float) else f"{name} {v}")
+    return "; ".join(parts) or rule.cfg.when
 
 DROPPED_EVERY = 3600.0  # at most one "cloud message dropped" alert per hour
 
@@ -104,10 +157,53 @@ class AlertEngine:
         self._since: dict[tuple[str, str], float] = {}
         self._alerted: set[tuple[str, str]] = set()
         self._last_dropped: dict[str, float] = {}
+        configs = [*(BUILTIN if cfg.builtin_rules else ()), *(r for r in cfg.rules if r.enabled)]
+        self.rules = [Rule(r, Expression(r.when), parse_duration(r.for_), parse_duration(r.repeat)) for r in configs]
 
     def start(self) -> None:
         self.app.bus.subscribe("status", self._on_status)
         self.app.bus.subscribe("event", self._on_event)
+        self.app.bus.subscribe("reading", self._on_reading)
+
+    def describe(self) -> list[dict[str, Any]]:
+        return [{"name": r.cfg.name, "when": r.cfg.when, "for": r.cfg.for_, "repeat": r.cfg.repeat,
+                 "severity": r.cfg.severity, "builtin": r.cfg in BUILTIN,
+                 "active": [d for d, s in r.state.items() if s.active]} for r in self.rules]
+
+    async def _on_reading(self, item: tuple[str, dict[str, Any]]) -> None:
+        device, reading = item
+        now = reading["ts"] if reading.get("ts") is not None else time.time()
+        for r in self.rules:
+            if r.cfg.devices and device not in r.cfg.devices:
+                continue
+            st = r.state.setdefault(device, RuleState())
+            try:
+                true = r.expr.evaluate(reading.get)
+            except Exception:
+                log.exception("rule %s failed", r.cfg.name)
+                continue
+            state = None
+            if true:
+                st.since = now if st.since is None else st.since
+                if not st.active and now - st.since >= r.for_s:
+                    st.active, st.last_sent, state = True, now, "firing"
+                elif st.active and r.repeat_s and now - st.last_sent >= r.repeat_s:
+                    st.last_sent, state = now, "repeat"
+            else:
+                st.since = None
+                if st.active:
+                    st.active, state = False, "resolved"
+            if state is None:
+                continue
+            what = rule_details(r, reading)
+            message = (f"{r.cfg.name}: resolved" if state == "resolved"
+                       else f"{r.cfg.name}{' (still)' if state == 'repeat' else ''}: {what}")
+            severity = "info" if state == "resolved" else r.cfg.severity
+            self.app.bus.publish("event", (device, "alert", message, {"severity": severity, "rule": r.cfg.name,
+                                                                     "state": state, "at": at(reading)}))
+            if self._wanted("rules"):
+                await self.notifier.send(f"wattwatch {device}", message, kind="rule", rule=r.cfg.name, state=state,
+                                         at=at(reading))
 
     def _wanted(self, kind: str) -> bool:
         return kind in self.cfg.on

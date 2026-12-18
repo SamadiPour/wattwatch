@@ -94,11 +94,39 @@ class Storage:
 
 @dataclass(slots=True)
 class Web:
-    enabled: bool = False
+    enabled: bool = True  # the dashboard, on this machine only unless listen says otherwise
     listen: str = "127.0.0.1:8080"
     token: str = ""
     auth: str = "changes"  # changes: the token is needed for changes only | all: for everything | none
     cors: bool = False
+
+
+@dataclass(slots=True)
+class Rule:
+    """An alert rule: fires when `when` has held for `for` (TOML key), repeats every `repeat` while it holds
+    (0 = never), and sends a note when it clears."""
+    name: str = ""
+    when: str = ""
+    for_: str = "0s"
+    severity: str = "warning"  # info | warning | critical
+    repeat: str = "0"
+    devices: list[str] = field(default_factory=list)  # empty = every inverter
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class Influx:
+    enabled: bool = False
+    url: str = "http://127.0.0.1:8086"
+    version: int = 2  # 1 or 2
+    org: str = ""
+    bucket: str = "wattwatch"
+    token: str = ""
+    database: str = "wattwatch"  # version 1
+    username: str = ""
+    password: str = ""
+    measurement: str = "inverter"
+    batch_seconds: float = 10.0
 
 
 @dataclass(slots=True)
@@ -111,7 +139,9 @@ class Alerts:
     cloud_down_minutes: float = 30.0
     stale_minutes: float = 15.0
     on: list[str] = field(default_factory=lambda: ["stick", "cloud", "guard", "cloud_dropped", "fault",
-                                                   "alarm", "stale"])
+                                                   "alarm", "stale", "rules"])
+    builtin_rules: bool = True  # the built-in rules (core/alerts.py BUILTIN): low battery, overload, heat
+    rules: list[Rule] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -124,6 +154,7 @@ class Config:
     devices: list[Device] = field(default_factory=list)
     storage: Storage = field(default_factory=Storage)
     mqtt: Mqtt = field(default_factory=Mqtt)
+    influxdb: Influx = field(default_factory=Influx)
     web: Web = field(default_factory=Web)
     alerts: Alerts = field(default_factory=Alerts)
 
@@ -156,10 +187,16 @@ def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
 def from_dict(raw: dict[str, Any]) -> Config:
     raw = expand(raw)
     sections = {"server": Server, "cloud": Cloud, "poll": Poll, "storage": Storage, "mqtt": Mqtt, "web": Web,
-                "alerts": Alerts}
+                "influxdb": Influx}
     kw: dict[str, Any] = {}
     for key, value in raw.items():
-        if key in sections:
+        if key == "alerts":
+            value = dict(value)
+            rules = [_section(Rule, {("for_" if k == "for" else k): v for k, v in r.items()}, "alerts.rules")
+                     for r in value.pop("rules", [])]
+            kw[key] = _section(Alerts, value, key)
+            kw[key].rules = rules
+        elif key in sections:
             kw[key] = _section(sections[key], value, key)
         elif key == "devices":
             kw[key] = [_section(Device, d, "devices") for d in value]

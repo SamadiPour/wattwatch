@@ -1,0 +1,37 @@
+# wattwatch as a systemd service. Install:
+#   sudo useradd --system --home /var/lib/wattwatch --create-home wattwatch
+#   sudo pip install wattwatch            (or a venv: then change ExecStart)
+#   sudo cp wattwatch.toml /etc/wattwatch.toml   (data_dir = "/var/lib/wattwatch")
+#   sudo cp wattwatch.service /etc/systemd/system/ && sudo systemctl enable --now wattwatch
+# Port 8883 is above 1024, so no extra privileges are needed. Secrets: put them in /etc/wattwatch.env
+# (0600) and refer to them as "${NAME}" in the config.
+[Unit]
+Description=wattwatch: local, read-only monitoring for WattSeek inverters
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wattwatch
+Group=wattwatch
+WorkingDirectory=/var/lib/wattwatch
+EnvironmentFile=-/etc/wattwatch.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/wattwatch run -c /etc/wattwatch.toml
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/wattwatch
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

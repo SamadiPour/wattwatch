@@ -11,7 +11,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 
 ![wattwatch dashboard: power flow, today's energy, live tiles and a week of history with power cuts shaded](docs/images/dashboard-dark.png)
 
-<sub>Screenshot from `scripts/dev_dashboard.py`: a simulated inverter with made-up data.</sub>
+<sub>Screenshot from `wattwatch demo`: a simulated inverter with made-up data.</sub>
 
 ## Features
 
@@ -25,9 +25,9 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Energy** | Per hour, day and month from the inverter's own counters (grid import, feed-in, output, PV), so it matches the vendor app; battery in and out; time without grid |
 | **Dashboard** | Live power flow, tiles, charts from 1 hour to a year with power cuts shaded, daily and monthly energy, events, settings and their history, the cloud relay switch, exports; light and dark; no cloud, no CDN |
 | **Events** | Grid lost and back (with the outage length), inverter state, charge stage, faults and alarms, settings changes, stick and cloud relay up and down; in plain words, with the inverter's state at that moment |
-| **Export** | CSV · JSON Lines · JSON · InfluxDB line protocol · SQLite copy |
-| **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, Prometheus `/metrics`, REST API + Server-Sent Events |
-| **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands → Telegram, ntfy, webhook |
+| **Export** | CSV · JSON Lines · JSON · InfluxDB line protocol · Parquet · SQLite copy · import back |
+| **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, InfluxDB 1/2, Prometheus `/metrics`, REST API + Server-Sent Events; outputs switch on and off at runtime |
+| **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands, and rules like `battery_soc < 30 and grid_voltage < 90` held for `5m` (built-in ones for low battery, overload and heat) → Telegram, ntfy, webhook |
 | **Safety** | Read-only by construction: no write code anywhere, a guard on every frame wattwatch sends, tested |
 | **Footprint** | Pure Python standard library; runs on a Raspberry Pi, a NAS or in Docker |
 
@@ -51,6 +51,7 @@ reach the cloud, so the vendor sees exactly what it saw before.
 
 ```bash
 pip install git+https://github.com/ahbanavi/wattwatch
+wattwatch demo                         # try the dashboard with a simulated inverter
 wattwatch listen                       # TLS on 8883, prints every reading, cloud off
 wattwatch listen --cloud readonly      # the same, and the vendor app keeps working
 ```
@@ -64,6 +65,8 @@ http://localhost:8080 (`[web] listen` opens it to your network). Docker files ar
 ```bash
 wattwatch export --since 7d -o week.csv          # or --table daily|events|settings, --format jsonl|json|influx
 wattwatch db info                                # size, readings, first and last; also backup, prune, vacuum
+wattwatch last; wattwatch events --since 1d      # the latest reading, recent events
+wattwatch config check                           # validate a config, rules included
 ```
 
 ## Home Assistant

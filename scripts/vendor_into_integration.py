@@ -4,7 +4,7 @@
     python scripts/vendor_into_integration.py --check  # exit 1 if the copy is out of date (CI)
 
 The library only uses relative imports, so it works unchanged as custom_components.wattwatch.wattwatch.
-The command line (cli/, __main__.py) is left out.
+The command line (cli/, __main__.py) and the demo simulator are left out.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "wattwatch"
 DST = ROOT / "custom_components" / "wattwatch" / "wattwatch"
-SKIP = {"cli", "__main__.py", "__pycache__"}
+SKIP = {"cli", "__main__.py", "__pycache__", "simulator.py"}
 
 
 def wanted(path: Path) -> bool:

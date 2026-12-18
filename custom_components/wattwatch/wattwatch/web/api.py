@@ -174,6 +174,34 @@ def register(r: Router, app: App) -> None:
                                       req.arg("direction"))
         return json_response({"device": d, "words": words, "frames": frames})
 
+    async def read_now(req: Request) -> Response:
+        """Read now (reads only): {"what": "live" | "counters" | "settings" | "all"}."""
+        d = device_id(req)
+        tiers = {"live": ["fast"], "counters": ["fast", "medium"], "settings": ["slow"],
+                 "all": ["fast", "medium", "slow"]}.get(req.json().get("what", "live"))
+        if tiers is None:
+            raise HttpError(400, 'what: "live", "counters", "settings" or "all"')
+        runner = app.runners.get(d)
+        if runner is None or not runner.link.attached:
+            raise HttpError(409, "the inverter's stick is not connected")
+        try:
+            ok = await asyncio.wait_for(runner.read_tiers(tiers), 60)
+        except TimeoutError as e:
+            raise HttpError(503, "the inverter did not answer in time") from e
+        if not ok:
+            raise HttpError(503, "the inverter did not answer")
+        return json_response({"device": d, "reading": runner.reading})
+
+    async def sink_put(req: Request) -> Response:
+        enabled = req.json().get("enabled")
+        if not isinstance(enabled, bool):
+            raise HttpError(400, "enabled: true or false")
+        try:
+            await app.set_sink_enabled(req.params["name"], enabled)
+        except ValueError as e:
+            raise HttpError(404, str(e)) from e
+        return json_response({"name": req.params["name"], "enabled": enabled})
+
     async def stats(req: Request) -> Response:
         st = await db().stats()
         st["path"] = st["path"].rsplit("/", 1)[-1]  # file name only
@@ -269,3 +297,5 @@ def register(r: Router, app: App) -> None:
     r.add("GET", "/api/v1/devices/{id}/cloud", cloud_get)
     r.add("GET", "/api/v1/devices/{id}/raw", raw)
     r.add("PUT", "/api/v1/devices/{id}/cloud", cloud_put, change=True)
+    r.add("POST", "/api/v1/devices/{id}/read", read_now, change=True)
+    r.add("PUT", "/api/v1/sinks/{name}", sink_put, change=True)

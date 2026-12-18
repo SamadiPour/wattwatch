@@ -49,6 +49,7 @@ def build_config(hass: HomeAssistant, entry: ConfigEntry, certfile: str, keyfile
     cfg.poll = ww_config.Poll(interval=float(_setting(entry, CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)))
     cfg.alerts = ww_config.Alerts(on=[])  # Home Assistant's own automations do the alerting
     cfg.storage = ww_config.Storage(enabled=False)  # Home Assistant's recorder keeps the history
+    cfg.web = ww_config.Web(enabled=False)  # Home Assistant is the dashboard
     return cfg
 
 

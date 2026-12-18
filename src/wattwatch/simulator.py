@@ -1,33 +1,30 @@
-"""Run the dashboard against a simulated inverter, for development and screenshots. Not for production.
+"""A simulated inverter and stick, for `wattwatch demo` and development. Every value is made up.
 
-    python scripts/dev_dashboard.py [--days 42] [--port 8090] [--data /tmp/wattwatch-dev]
-
-Seeds the database with synthetic history (a house load with a daily rhythm, a power cut about every other
-day carried by the battery, then the battery recharging), then starts wattwatch with the web dashboard and a
-fake stick (from tests/fakes.py) whose registers keep changing. Every value is made up.
+House: a load with a daily rhythm and a power cut about every other day, carried by the battery.
+SimStick: connects to wattwatch like the real stick (MQTT, plain TCP for the demo), answers wattwatch's
+reads from a register bank and sends the periodic upload, all read-only.
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
+import contextlib
+import datetime as dt
+import json
 import math
 import random
-import shutil
-import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+from .protocol import modbus, registers, stick
+from .storage.db import Database
+from .storage.rollup import catch_up
+from .transports import mqtt as m
 
-from fakes import FakeStick, RegisterBank  # noqa: E402
-
-from wattwatch import config  # noqa: E402
-from wattwatch.core.app import App  # noqa: E402
-from wattwatch.protocol import registers  # noqa: E402
-from wattwatch.storage.db import Database  # noqa: E402
-from wattwatch.storage.rollup import catch_up  # noqa: E402
+STICK_ID = "1235856371187654656"
+STICK_PASSWORD = "0123456789abcdef0123456789abcdef"
+PREFIX = f"/sys/1_18ec3b61229/{STICK_ID}/"
+SERIAL = "80250900000001"
 
 SETTINGS = {"constant_charge_voltage": 54.0, "float_charge_voltage": 54.0, "back_to_grid_voltage": 49.6,
             "back_to_battery_voltage": 53.2, "grid_low_voltage": 185, "grid_high_voltage": 264,
@@ -89,6 +86,8 @@ class House:
             "grid_import_total": round(self.counters["grid_import_total"], 2),
             "output_energy_total": round(self.counters["output_energy_total"], 2),
             "grid_feed_in_total": 0.0, **SETTINGS,
+            "bms_charge_current_limit": 1.0 if self.soc >= 99.5 else 50.0, "bms_discharge_current_limit": 100.0,
+            "bms_soc_realtime": round(self.soc), "bms_cell_temperature_max": 23.0,
         }
 
 
@@ -111,6 +110,11 @@ def encode(reading: dict) -> dict[int, int]:
         words[a] = 0
     for s in registers.ENUM_SETTINGS:
         words[s.address] = {v: k for k, v in s.options.items()}[reading[s.key]]
+    serial = SERIAL.encode().ljust(2 * registers.SERIAL_WORDS, b"\0")
+    words.update({registers.SERIAL_ADDR + i: int.from_bytes(serial[2 * i:2 * i + 2], "big")
+                  for i in range(registers.SERIAL_WORDS)})
+    words.update({registers.PROTOCOL_ADDR: 1, registers.PROTOCOL_ADDR + 1: 6, registers.FIRMWARE_ADDR: 0x0100,
+                  registers.FIRMWARE_ADDR + 1: 40})
     for k in ("today", "month", "year"):  # rough "today/month/year" counters from the totals
         for total, key in (("grid_import_total", f"grid_import_{k}"), ("output_energy_total", f"output_energy_{k}")):
             reg = registers.BY_KEY[key]
@@ -120,6 +124,7 @@ def encode(reading: dict) -> dict[int, int]:
 
 
 async def seed(data: Path, days: float, house: House, step: float = 60.0) -> float:
+    """Fill a new database with `days` of made-up history, one reading a minute."""
     db = Database(data / "wattwatch.db")
     await db.open()
     await db.upsert_device("inverter", "inverter", "1235856371187654656", "80250900000001")
@@ -145,42 +150,103 @@ async def seed(data: Path, days: float, house: House, step: float = 60.0) -> flo
     await db.add_config("inverter", "settings", {**SETTINGS, "float_charge_voltage": 53.6}, time.time() - days * 86400)
     await db.add_config("inverter", "settings", SETTINGS, time.time() - days * 43200)
     await db.flush()
-    print(f"rolled up {await catch_up(db)} hours")
+    await catch_up(db)
     await db.close()
     return t
 
 
-async def main() -> None:
-    p = argparse.ArgumentParser()
-    p.add_argument("--days", type=float, default=42)
-    p.add_argument("--port", type=int, default=8090)
-    p.add_argument("--data", default="/tmp/wattwatch-dev")
-    args = p.parse_args()
-    data = Path(args.data)
-    shutil.rmtree(data, ignore_errors=True)
-    data.mkdir(parents=True)
-    house = House(time.time() - args.days * 86400)
-    await seed(data, args.days, house)
+class SimStick:
+    """The stick's side of the protocol: answers passthrough reads (0x03 only) from `words`, uploads every
+    `upload_every` seconds."""
 
+    def __init__(self, port: int, words: dict[int, int], upload_every: float = 300.0) -> None:
+        self.words = words
+        self.upload_every = upload_every
+        self.client = m.MqttClient("127.0.0.1", port, client_id=STICK_ID, username=STICK_ID,
+                                   password=STICK_PASSWORD, keepalive=420, tls=False)
+        self.client.on_message = self._on_message
+        self._tasks: set[asyncio.Task] = set()
+
+    def answer(self, frame: bytes) -> bytes:
+        req = modbus.parse_read_request(frame)
+        if req is None:  # anything but a read: Modbus exception 1
+            body = bytes([frame[0], frame[1] | 0x80, 0x01])
+            return body + modbus.crc16(body)
+        slave, function, start, count = req
+        data = b"".join(self.words.get(start + i, 0).to_bytes(2, "big") for i in range(count))
+        body = bytes([slave, function, len(data)]) + data
+        return body + modbus.crc16(body)
+
+    async def start(self) -> None:
+        await self.client.connect()
+        await self.client.subscribe([PREFIX + stick.REQUEST_SUFFIX + "+"], qos=1)
+        await self._up({"method": stick.METHOD_STICK_UP, "params": {"funcKey": stick.FUNC_STATUS, "data": {
+            "networkConnectWay": "WLAN", "ssid": "demo", "signalStrength": -55, "deviceIdentifier": SERIAL,
+            "dataUploadCycle": int(self.upload_every // 60) or 1}}})
+        self._spawn(self._uploads())
+
+    async def close(self) -> None:
+        for t in list(self._tasks):
+            t.cancel()
+        await self.client.close()
+
+    def _spawn(self, coro) -> None:
+        t = asyncio.ensure_future(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    async def _up(self, message: dict) -> None:
+        message.setdefault("deviceId", STICK_ID)
+        await self.client.publish(PREFIX + stick.UP_SUFFIX, json.dumps(message), qos=1)
+
+    async def _uploads(self) -> None:
+        reads = [(0x0042, 0x08), (0x0050, 0x0E), (0x0080, 0x0C), (0x01B7, 0x10), (0x0221, 0x08)]
+        while True:
+            await asyncio.sleep(self.upload_every)
+            content = [{"cmd": f.hex().upper(), "data": self.answer(f).hex()}
+                       for f in (modbus.build_read(s, c) for s, c in reads)]
+            await self._up({"method": stick.METHOD_UP, "params": {
+                "mainDeviceId": "demo", "localDateTime": dt.datetime.now().isoformat(timespec="seconds"),
+                "content": content}})
+
+    def _on_message(self, topic: str, payload: bytes) -> None:
+        self._spawn(self._handle(payload))
+
+    async def _handle(self, payload: bytes) -> None:
+        message = json.loads(payload)
+        if message.get("method") != stick.METHOD_DOWN:
+            return
+        params = message["params"]
+        content = [{"cmd": c, "data": self.answer(bytes.fromhex(c)).hex()} for c in params["cmds"]]
+        await self._up({"method": stick.METHOD_UP, "params": {
+            "mainDeviceId": "demo", "content": content, "executeId": params["executeId"],
+            "localDateTime": dt.datetime.now().isoformat(timespec="seconds")}, "traceId": message.get("traceId")})
+
+
+async def run_demo(data: Path, port: int, days: float = 14, listen: str = "127.0.0.1") -> None:
+    """Seed `days` of history in `data`, then run wattwatch with the dashboard and a simulated stick."""
+    from . import config
+    from .core.app import App
+
+    house = House(time.time() - days * 86400)
+    await seed(data, days, house)
     cfg = config.Config(data_dir=str(data))
     cfg.server = config.Server(listen="127.0.0.1:0", tls=False)
-    cfg.poll = config.Poll(interval=5, medium_every=5, slow_every=30, settle_seconds=1)
+    cfg.cloud = config.Cloud(mode="off")
+    cfg.poll = config.Poll(interval=5, medium_every=30, slow_every=60, settle_seconds=1)
     cfg.devices = [config.Device("*", "inverter")]
-    cfg.web = config.Web(enabled=True, listen=f"127.0.0.1:{args.port}", token="dev")
+    cfg.web = config.Web(enabled=True, listen=f"{listen}:{port}", auth="none")
+    cfg.alerts = config.Alerts(on=[])
     app = App(cfg)
     await app.start()
-    bank = RegisterBank(encode(house.reading(time.time(), 5)))
-    stick = FakeStick(app.server.port, bank, tls=False)
-    await stick.start()
-    print(f"dashboard: http://127.0.0.1:{args.port}/  (token: dev)")
+    sim = SimStick(app.server.port, encode(house.reading(time.time(), 5)), upload_every=60)
+    await sim.start()
+    print(f"wattwatch demo: http://{listen}:{port}/  (simulated inverter, made-up data in {data})", flush=True)
     try:
         while True:
             await asyncio.sleep(5)
-            bank.words.update(encode(house.reading(time.time(), 5)))
+            sim.words.update(encode(house.reading(time.time(), 5)))
     finally:
-        await stick.close()
+        with contextlib.suppress(Exception):
+            await sim.close()
         await app.stop()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

@@ -59,3 +59,9 @@ Home Assistant's MQTT integration then shows one device per inverter with the sa
 | Return to grid | Grid feed-in total |
 | Solar production | PV energy total (all strings) |
 | Battery | no dedicated charge/discharge counters; use a Riemann sum (integration) helper on Battery power |
+
+## Diagnostics
+
+*Settings ▸ Devices & services ▸ wattwatch ▸ ⋮ ▸ Download diagnostics* gives the status, the latest reading and
+the link counters of each inverter, with stick ids, serial numbers and hosts redacted. Attach it to a bug report.
+

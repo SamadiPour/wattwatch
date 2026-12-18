@@ -54,17 +54,23 @@ def default_severity(kind: str, message: str) -> str:
 
 
 def settings_of(reading: dict[str, Any]) -> dict[str, Any] | None:
-    """The inverter's settings in a reading, or None until all of them have been read."""
+    """The inverter's settings in a reading (the named ones, then every other register of the settings block
+    as "0x41..": raw value), or None until the named ones have all been read."""
     s = {k: reading.get(k) for k in registers.SETTING_KEYS}
-    return s if all(v is not None for v in s.values()) else None
+    if any(v is None for v in s.values()):
+        return None
+    return {**s, **(reading.get("settings_raw") or {})}
 
 
 def settings_diff(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     out = []
     for k, v in new.items():
+        if k not in old and k.startswith("0x"):
+            continue  # a register read for the first time is not a change
         if old.get(k) != v:
             reg = registers.BY_KEY.get(k)
-            name = next((s.name for s in registers.ENUM_SETTINGS if s.key == k), reg.name if reg else k)
+            name = next((s.name for s in registers.ENUM_SETTINGS if s.key == k),
+                        reg.name if reg else f"Register {k}" if k.startswith("0x") else k)
             unit = f" {reg.unit}" if reg and reg.unit else ""
             out.append(f"{name.removesuffix(' (setting)')}: {old.get(k)}{unit} → {v}{unit}")
     return out

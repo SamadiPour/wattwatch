@@ -1,8 +1,9 @@
-"""Exports.
+"""Exports and imports.
 
-Formats: csv, jsonl, json, influx (InfluxDB line protocol, for backfilling) and sqlite (a consistent copy of
-the whole database, to a file). Tables: samples (every reading), events, daily (per-day energy and
-extremes), settings (the inverter's settings, one row per change).
+Formats: csv, jsonl, json, influx (InfluxDB line protocol, for backfilling), parquet (needs pyarrow:
+wattwatch[parquet]) and sqlite (a consistent copy of the whole database); the last two only to a file.
+Tables: samples (every reading), events, daily (per-day energy and extremes), settings (the inverter's
+settings, one row per change). `read_file` reads csv, jsonl and json exports of readings back (wattwatch import).
 Adapted from packwatch's exports (SamadiPour/packwatch, MIT).
 """
 
@@ -21,7 +22,7 @@ from typing import Any
 from .db import Database
 from .schema import MEASUREMENTS
 
-FORMATS = ("csv", "jsonl", "json", "influx", "sqlite")
+FORMATS = ("csv", "jsonl", "json", "influx", "parquet", "sqlite")
 TABLES = ("samples", "events", "daily", "settings")
 CSV_COLUMNS = ("time", "ts", "device_id", "source", "inverter_state", "charge_stage", "faults", "alarms",
                "fault_code", "alarm_code", "problem", *MEASUREMENTS)
@@ -123,6 +124,10 @@ async def export(db: Database, fmt: str, table: str = "samples", device_id: str 
             raise ValueError("sqlite export needs an output path")
         await db.backup(path)
         return (await db.stats())["samples"]
+    if fmt == "parquet":
+        if not path or table != "samples":
+            raise ValueError("parquet export is for readings, to a file (-o)")
+        return await asyncio.to_thread(write_parquet, db.iter_samples_sync(device_id, start, end), path, utc)
     if table == "samples":
         rows = db.iter_samples_sync(device_id, start, end)
         chunks = {"csv": lambda: samples_csv(rows, utc), "jsonl": lambda: samples_jsonl(rows),
@@ -157,3 +162,77 @@ async def export(db: Database, fmt: str, table: str = "samples", device_id: str 
         return n - (1 if fmt == "csv" and table == "samples" else 0)
 
     return await asyncio.to_thread(write)
+
+
+def write_parquet(rows: Iterable[dict[str, Any]], path: str | Path, utc: bool = False) -> int:
+    """Readings to a zstd-compressed Parquet file, one typed column per value. Needs pyarrow."""
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError as e:
+        raise ValueError("Parquet export needs pyarrow: pip install 'wattwatch[parquet]'") from e
+    writer = None
+    n = 0
+    batch: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal writer
+        if not batch:
+            return
+        table = pa.Table.from_pylist(batch)
+        if writer is None:
+            writer = pq.ParquetWriter(str(path), table.schema, compression="zstd")
+        writer.write_table(table.cast(writer.schema))
+        batch.clear()
+
+    for r in rows:
+        d = flat(r, utc)
+        d["time"] = dt.datetime.fromtimestamp(r["ts"], dt.UTC)
+        batch.append({c: d.get(c) for c in CSV_COLUMNS})
+        n += 1
+        if len(batch) >= 50000:
+            flush()
+    flush()
+    if writer:
+        writer.close()
+    return n
+
+
+def _num(v: Any) -> float | int | None:
+    if v in ("", None):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f.is_integer() and abs(f) < 1e15 else f
+
+
+def read_file(path: str | Path) -> Iterator[tuple[str | None, dict[str, Any]]]:
+    """(device id, reading) from a wattwatch export of readings: CSV, JSON Lines or a JSON array."""
+    p = Path(path)
+    text = p.read_text(encoding="utf-8")
+    if p.suffix == ".csv":
+        for row in csv.DictReader(io.StringIO(text)):
+            ts = _num(row.get("ts"))
+            if ts is None and row.get("time"):
+                ts = dt.datetime.fromisoformat(row["time"]).timestamp()
+            r: dict[str, Any] = {"ts": float(ts or 0), "source": row.get("source") or "import"}
+            for k in ("inverter_state", "charge_stage"):
+                if row.get(k):
+                    r[k] = row[k]
+            for k in ("faults", "alarms"):
+                if k in row:
+                    r[k] = [x.strip() for x in (row[k] or "").split(";") if x.strip()]
+            for k in ("fault_code", "alarm_code", *MEASUREMENTS):
+                if (v := _num(row.get(k))) is not None:
+                    r[k] = v
+            if row.get("problem") not in ("", None):
+                r["problem"] = row["problem"] in ("1", "true", "True")
+            yield row.get("device_id") or None, r
+        return
+    lines = [line for line in text.splitlines() if line.strip()]
+    items = json.loads(text) if p.suffix == ".json" else [json.loads(line) for line in lines]
+    for item in items:
+        item = dict(item)
+        yield item.pop("device_id", None), item

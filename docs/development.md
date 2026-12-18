@@ -13,11 +13,11 @@ uploads) and a fake cloud broker.
 ## The dashboard
 
 The dashboard is plain JavaScript and CSS in `src/wattwatch/web/static/` (no build step); the server reads the
-files on every request, so a browser reload shows a change. To see it with data, run it against a simulated
-inverter with six weeks of made-up history (power cuts about every other day):
+files on every request, so a browser reload shows a change. To see it with data, run it against the simulated
+inverter (`wattwatch/simulator.py`) with made-up history (power cuts about every other day):
 
 ```bash
-python scripts/dev_dashboard.py            # http://127.0.0.1:8090/ (token: dev); --days, --port, --data
+wattwatch demo                             # http://127.0.0.1:8090/; --days, --port, --listen, --data
 ```
 
 Chart colours come from the categorical palette in `app.css` and are checked for colour-vision deficiency and

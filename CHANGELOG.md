@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0
+
+- Fix: after a disconnect the stick replays the uploads it buffered, each with its original time. wattwatch
+  took them as current, so live values flipped between old and new and history got old values at the wrong
+  time. Now the stick's clock is learned from its live answers; replayed uploads are stored at the time they
+  were taken (filling the gap) and never become the current reading. The cloud still gets them.
+- New values, checked against the vendor app on hardware: firmware and protocol version, serial number, the
+  BMS's charge and discharge current limits, its real-time SOC, highest cell temperature and SOH, and the
+  app's PV statistics block.
+- The settings history and the settings-changed event cover every register of the settings block, named or
+  not, so no change made from the vendor app goes unnoticed.
+- Raw messages between the stick, wattwatch and the cloud are stored for 3 days, and
+  `GET /api/v1/devices/<id>/raw` shows every register word seen and those messages.
+- From packwatch: alert rules (`[[alerts.rules]]`, a small safe expression language, built-in rules for low
+  battery, overload and heat), an InfluxDB output, outputs switched on and off at runtime, "Read now" on the
+  Inverter page, `wattwatch demo` with a simulated inverter, `wattwatch last`, `events`, `import`,
+  `config check|show`, Parquet export, Home Assistant diagnostics, CONTRIBUTING, issue templates, dependabot
+  and a systemd unit. The dashboard is on by default (on 127.0.0.1).
+- The stick-offline alert also fires when a known inverter's stick has not connected since wattwatch started.
+
 ## 0.2.0
 
 History and a dashboard, ported from packwatch's.

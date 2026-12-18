@@ -49,7 +49,7 @@ class App:
         if cfg.storage.enabled:
             from ..storage import Database
             self.db = Database(cfg.db_path)
-        self.sinks: list[Any] = []
+        self.sinks: dict[str, Any] = {}  # name -> sink (mqtt, influxdb)
         self.web: Any = None
         self._tasks: list[asyncio.Task] = []
         self._stopping = False
@@ -170,12 +170,24 @@ class App:
             "storage": {"enabled": bool(self.db), "file": os.path.basename(self.cfg.db_path) if self.db else None,
                         "sample_interval": s.sample_interval, "retention_days": s.retention_days,
                         "event_retention_days": s.event_retention_days, "raw_retention_days": s.raw_retention_days},
-            "sinks": {type(x).__name__.removesuffix("Sink").lower(): x.describe() for x in self.sinks},
+            "sinks": {name: {"enabled": x.enabled, **x.describe()} for name, x in self.sinks.items()},
+            "rules": self.alerts.describe(),
             "alerts": {"telegram": bool(a.telegram_token and a.telegram_chat), "webhook": bool(a.webhook),
                        "ntfy": bool(a.ntfy), "on": list(a.on), "stick_offline_minutes": a.stick_offline_minutes,
                        "cloud_down_minutes": a.cloud_down_minutes, "stale_minutes": a.stale_minutes},
             "web": {"auth": self.cfg.web.auth, "token_set": bool(self.cfg.web.token)},
         }
+
+    async def set_sink_enabled(self, name: str, enabled: bool) -> None:
+        """Switch an output on or off without a restart; remembered across restarts (with storage)."""
+        sink = self.sinks.get(name)
+        if sink is None:
+            raise ValueError(f"no output named {name!r}")
+        sink.enabled = enabled
+        if self.db:
+            await self.db.set_kv(f"sink:{name}", enabled)
+            await self.db.add_event(APP_DEVICE, time.time(), "app", "info",
+                                    f"{name} output {'switched on' if enabled else 'switched off'}")
 
     def status_changed(self, runner: DeviceRunner) -> None:
         if self._stopping:
@@ -188,6 +200,11 @@ class App:
             await asyncio.sleep(STATUS_EVERY)
             for runner in list(self.runners.values()):
                 self.status_changed(runner)
+            # Inverters seen before whose stick has not connected since this start: their status says so, so
+            # the stick-offline alert fires for them too (a restart must not hide a stick that is gone).
+            for device in [d for d in self.stored if d not in self.runners]:
+                if not self._stopping:
+                    self.bus.publish("status", (device, self._offline_status(device)))
 
     # ----- recording -----
 
@@ -280,8 +297,13 @@ class App:
         self.detector.start()
         if self.cfg.mqtt.enabled:
             from ..sinks.mqtt import MqttSink
-            self.sinks.append(MqttSink(self, self.cfg.mqtt))
-        for sink in self.sinks:
+            self.sinks["mqtt"] = MqttSink(self, self.cfg.mqtt)
+        if self.cfg.influxdb.enabled:
+            from ..sinks.influx import InfluxSink
+            self.sinks["influxdb"] = InfluxSink(self, self.cfg.influxdb)
+        for name, sink in self.sinks.items():
+            if self.db:
+                sink.enabled = await self.db.get_kv(f"sink:{name}", True)
             await sink.start()
         if self.cfg.web.enabled:
             from ..web.server import WebServer
@@ -305,7 +327,7 @@ class App:
             await runner.stop()
         if self.web:
             await self.web.stop()
-        for sink in self.sinks:
+        for sink in self.sinks.values():
             await sink.stop()
         if self.db and self.db.is_open:
             await self.db.close()

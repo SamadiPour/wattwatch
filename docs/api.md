@@ -48,7 +48,7 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 |---|---|---|
 | GET | `/healthz` | 200 while every stick is connected and readings are fresh, else 503; `{ok, devices: [status]}` |
 | GET | `/metrics` | Prometheus text: `wattwatch_<key>{device="..."}` for every numeric reading, plus `wattwatch_stick_connected`, `wattwatch_cloud_connected`, `wattwatch_reading_age_seconds`, counters |
-| GET | `/api/v1/overview` | Version, start time, devices, stick server, cloud and poll settings, storage, MQTT, alerts (no secrets) |
+| GET | `/api/v1/overview` | Version, start time, devices, stick server, cloud and poll settings, storage, outputs, alert settings and rules with their state (no secrets) |
 | GET | `/api/v1/auth` | `{auth, token_set, changes_allowed}` |
 | GET | `/api/v1/registers` | Every reading key: name, unit, kind, decimals, group (`measurement`, `energy`, `setting`) |
 | GET | `/api/v1/stats` | Database row counts, size, first and last reading |
@@ -62,14 +62,23 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 | GET | `/api/v1/events/kinds` | Event kinds and counts |
 | GET | `/api/v1/devices/{id}/config` | The inverter's settings: latest and history (one entry per change) |
 | GET | `/api/v1/devices/{id}/cloud` | Cloud relay: mode, config mode, state, error, host, counters |
+| GET | `/api/v1/devices/{id}/raw` | Every register word seen (address, value, source, age, the reading key it feeds) and the stored raw messages between the stick, wattwatch and the cloud (`frames`, `kinds`, `direction`, `from`, `to`) |
+| POST ✎ | `/api/v1/devices/{id}/read` | `{"what": "live" \| "counters" \| "settings" \| "all"}`: read now (reads only); 409 while the stick is not connected |
+| PUT ✎ | `/api/v1/sinks/{name}` | `{"enabled": true \| false}`: switch an output (`mqtt`, `influxdb`) on or off; remembered |
 | PUT ✎ | `/api/v1/devices/{id}/cloud` | `{"mode": "off" \| "readonly" \| "mirror"}`: changes wattwatch's relay, never the inverter. 409 while the stick is not connected |
 | GET | `/api/v1/export` | Download: `format=csv\|jsonl\|json\|influx`, `table=samples\|events\|daily\|settings`, `device`, range, `utc=1` |
 | GET | `/api/v1/stream` | Server-Sent Events: `reading`, `status`, `event`; `device=` filters, `topics=` selects. The latest reading of each inverter comes first |
 
 Event kinds: `grid` (lost, back with `outage_s`), `state`, `charge`, `fault`, `alarm` (`active`, `cleared`),
-`settings` (`changes`, `old`, `new`), `link` (stick connected or not), `cloud` (relay up or down, dropped
-messages), `guard` (a blocked message, always critical), `app` (wattwatch started). `data.at` holds the
-inverter's state at the moment of the event.
+`settings` (`changes`, `old`, `new`; every register of the settings block, unnamed ones as `register 0x41..`),
+`alert` (a rule fired, repeated or resolved: `rule`, `state`), `link` (stick connected or not), `cloud` (relay up
+or down, dropped messages), `guard` (a blocked message, always critical), `app` (wattwatch started, an output
+switched). `data.at` holds the inverter's state at the moment of the event.
+
+Readings also carry `firmware_version`, `protocol_version` and `inverter_serial` (as the vendor app shows them)
+and `settings_raw` (the settings block's unnamed registers). A reading's `source` is `poll`, `upload`, `cloud`
+or `replay` (an upload the stick replayed after a disconnect; stored at the time it was taken, never shown as
+current).
 
 ```bash
 curl -s localhost:8080/api/v1/devices/inverter/now | jq '.reading | {grid_power, load_power, battery_soc}'

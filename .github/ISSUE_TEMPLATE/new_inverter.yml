@@ -1,0 +1,32 @@
+name: New inverter or firmware report
+description: Tell us an inverter works, or help map one that does not
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The dashboard's Inverter page lists every decoded value, and `GET /api/v1/devices/<id>/raw` every
+        register word the stick sent, with the stick's raw messages. Remove serial numbers and stick ids
+        before posting.
+  - type: input
+    id: model
+    attributes:
+      label: Inverter model, firmware and protocol version (as wattwatch or the vendor app shows them)
+    validations:
+      required: true
+  - type: dropdown
+    id: works
+    attributes:
+      label: Does it work?
+      options: [Fully, Partly, Not at all]
+    validations:
+      required: true
+  - type: textarea
+    id: values
+    attributes:
+      label: Values that look wrong or are missing, with what the vendor app shows for them
+  - type: textarea
+    id: raw
+    attributes:
+      label: Output of /api/v1/devices/<id>/raw (identifiers removed)
+      render: json

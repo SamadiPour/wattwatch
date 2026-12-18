@@ -154,3 +154,14 @@ async def test_unreadable_database_does_not_stop_wattwatch(tmp_path):
         assert json.loads((await get(a, "/api/v1/overview"))[2])["storage"]["enabled"] is False
     finally:
         await a.stop()
+
+
+async def test_raw_read_now_and_outputs(app):
+    status, _, body = await get(app, "/api/v1/devices/inverter/raw")
+    assert status == 200 and json.loads(body) == {"device": "inverter", "words": [], "frames": []}
+    path = "/api/v1/devices/inverter/read"
+    assert (await get(app, path, method="POST", body='{"what":"live"}', token="s3cret"))[0] == 409
+    assert (await get(app, path, method="POST", body='{"what":"bogus"}', token="s3cret"))[0] == 400
+    assert (await get(app, "/api/v1/sinks/mqtt", method="PUT", body='{"enabled":false}', token="s3cret"))[0] == 404
+    o = json.loads((await get(app, "/api/v1/overview"))[2])
+    assert any(r["name"] == "Battery low" for r in o["rules"]) and o["sinks"] == {}

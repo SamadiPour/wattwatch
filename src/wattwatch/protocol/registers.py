@@ -57,6 +57,13 @@ REGISTERS: tuple[Reg, ...] = (
     Reg("bms_soc", "BMS state of charge", 0x008A, 1, False, "%", "battery"),
     # 0.1 °C: checked on hardware against the vendor cloud (raw 232 = 23.2 °C); wattseek-wifi has scale 1.
     Reg("bms_temperature", "BMS temperature", 0x008B, 0.1, True, "°C", "temperature"),
+    # BMS values the vendor app shows, matched against it on hardware (the stick uploads 0x0195+3, 0x019B+2):
+    # the BMS's own charge and discharge current limits (0.1 A; the charge limit drops to ~1 A when full).
+    Reg("bms_cell_temperature_max", "BMS highest cell temperature", 0x0195, 0.1, True, "°C", "temperature"),
+    Reg("bms_soc_realtime", "BMS real-time state of charge", 0x0196, 1, False, "%", "battery"),
+    Reg("bms_soh", "BMS state of health", 0x0197, 1, False, "%", None),
+    Reg("bms_charge_current_limit", "BMS charge current limit", 0x019B, 0.1, False, "A", "current"),
+    Reg("bms_discharge_current_limit", "BMS discharge current limit", 0x019C, 0.1, False, "A", "current"),
     # --- PV -----------------------------------------------------------------
     Reg("pv1_voltage", "PV1 voltage", 0x0096, 0.1, False, "V", "voltage"),
     Reg("pv1_current", "PV1 current", 0x0097, 0.01, False, "A", "current"),
@@ -72,6 +79,11 @@ REGISTERS: tuple[Reg, ...] = (
     _energy("pv_energy_month_all", "PV energy this month (all strings)", 0x0269),
     _energy("pv_energy_year_all", "PV energy this year (all strings)", 0x026B),
     _energy("pv_energy_total_all", "PV energy total (all strings)", 0x026D),
+    # The vendor app's PV statistics come from this block of the stick's upload (not verified with PV yet).
+    _energy("pv_generation_today", "PV generation today", 0x0275),
+    _energy("pv_generation_month", "PV generation this month", 0x0277),
+    _energy("pv_generation_year", "PV generation this year", 0x0279),
+    _energy("pv_generation_total", "PV generation total", 0x027B),
     # --- Output -------------------------------------------------------------
     Reg("output_voltage", "Output voltage", 0x0218, 0.1, False, "V", "voltage"),
     Reg("output_frequency", "Output frequency", 0x0219, 0.01, False, "Hz", "frequency"),
@@ -107,6 +119,14 @@ REGISTERS: tuple[Reg, ...] = (
     _setting("grid_low_voltage", "Grid low voltage (setting)", 0x410E, 1, "V"),
     _setting("grid_high_voltage", "Grid high voltage (setting)", 0x410F, 1, "V"),
 )
+
+# Identity, as the vendor app shows it: serial number (ASCII, 0x0000-0x0006), protocol version (0x0010-0x0011,
+# V1.0.6 = 1, 0x0006) and firmware version (0x001A-0x001B, V1.0.40 = 0x0100, 40).
+SERIAL_ADDR, SERIAL_WORDS = 0x0000, 7
+PROTOCOL_ADDR = 0x0010
+FIRMWARE_ADDR = 0x001A
+# The inverter's settings block: every register here goes into the settings history, named or not.
+SETTINGS_RANGE = (0x4100, 0x4150)
 
 # Raw diagnostic codes, published as plain numbers next to the decoded text.
 STATE_ADDR = 0x0042
@@ -201,8 +221,14 @@ MEDIUM: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     ((0x0330, 0x06), ((0x0330, 0x06),)),
     ((CHARGE_STAGE_ADDR, 0x01), ((CHARGE_STAGE_ADDR, 0x01),)),
 )
+MEDIUM += (
+    ((0x0195, 0x08), ((0x0195, 0x03), (0x019B, 0x02))),  # BMS limits, SOC, SOH, cell temperature
+    ((0x0275, 0x08), ((0x0275, 0x08),)),  # the vendor app's PV statistics
+)
 SLOW: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     ((0x4100, 0x44), ((0x4100, 0x10), (0x4110, 0x10), (0x4120, 0x10), (0x4142, 0x02))),
+    ((0x414B, 0x01), ((0x414B, 0x01),)),  # an output setting the vendor app reads
+    ((0x0000, 0x1C), ((0x0000, 0x0A), (0x0010, 0x02), (0x001A, 0x02))),  # serial, protocol and firmware version
 )
 TIERS = {"fast": FAST, "medium": MEDIUM, "slow": SLOW}
 
@@ -279,4 +305,27 @@ def decode(words: dict[int, int]) -> dict[str, object]:
     for setting in ENUM_SETTINGS:
         if (raw := words.get(setting.address)) is not None:
             out[setting.key] = setting.options.get(raw, f"unknown_{raw}")
+    out.update(identity(words))
+    named = {r.address for r in REGISTERS if r.key in SETTING_KEYS} | {s.address for s in ENUM_SETTINGS}
+    raw_settings = {f"0x{a:04X}": v for a, v in sorted(words.items())
+                    if SETTINGS_RANGE[0] <= a < SETTINGS_RANGE[1] and a not in named}
+    if raw_settings:
+        out["settings_raw"] = raw_settings
+    return out
+
+
+def identity(words: dict[int, int]) -> dict[str, str]:
+    """Serial number, protocol and firmware version, as the vendor app shows them."""
+    out: dict[str, str] = {}
+    serial = [words.get(SERIAL_ADDR + i) for i in range(SERIAL_WORDS)]
+    if all(w is not None for w in serial):
+        text = b"".join(w.to_bytes(2, "big") for w in serial).split(b"\0")[0].decode("ascii", "replace").strip()
+        if text:
+            out["inverter_serial"] = text
+    p0, p1 = words.get(PROTOCOL_ADDR), words.get(PROTOCOL_ADDR + 1)
+    if p0 is not None and p1 is not None:
+        out["protocol_version"] = f"V{p0}.{p1 >> 8}.{p1 & 0xFF}"
+    f0, f1 = words.get(FIRMWARE_ADDR), words.get(FIRMWARE_ADDR + 1)
+    if f0 is not None and f1 is not None:
+        out["firmware_version"] = f"V{f0 >> 8}.{f0 & 0xFF}.{f1}"
     return out
