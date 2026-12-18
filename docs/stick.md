@@ -119,6 +119,11 @@ tls = false
 behind_edge = true
 ```
 
+The vendor cloud lists the inverter online only after a registration in the current cloud session, and the
+stick registers only when it connects. So when wattwatch starts a cloud session the stick does not register in
+(after a restart behind the edge, or when the relay reconnects), it repeats the stick's last registration after
+20 s and keeps the cloud's answer to itself.
+
 wattwatch closing the stick's session on purpose (switching the cloud relay between `off` and a cloud mode
 makes the stick register again) still drops the stick: with `behind_edge` it tells the edge so.
 

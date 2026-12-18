@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+
+- Fix: the vendor cloud listed the inverter offline (the datalogger online) after the cloud relay reconnected,
+  and after every wattwatch restart behind the edge. The cloud counts the inverter online only after a
+  registration in the current session, and the stick registers only when it connects itself. When a cloud
+  session starts and the stick does not register in it within 20 s, wattwatch now repeats the stick's last
+  registration (kept in `state.json`: the inverter's serial and model codes, nothing secret) and keeps the
+  cloud's answer to itself. `registrations_repeated` in the status counts them. The edge is unchanged.
+
 ## 0.4.0
 
 - `wattwatch edge`: keeps the stick's connection open while wattwatch restarts. Some stick firmware gets stuck

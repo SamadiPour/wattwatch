@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -53,6 +54,10 @@ class LinkError(Exception):
 
 HOUSEKEEPING_FALLBACK = 5.0  # seconds the cloud gets to answer the stick's housekeeping
 CLOUD_WAIT = 15.0  # a stick that connects before the cloud relay is up waits this long for it
+# A new cloud session without the stick registering in it (the relay reconnected, or wattwatch restarted
+# behind the edge) gets the stick's last registration again after this long: the cloud lists the inverter
+# offline until a registration arrives in the session, and the stick only registers when it connects.
+REGISTER_AGAIN_AFTER = CLOUD_WAIT + 5.0
 REQUEST_TIMEOUT = 15.0
 OURS_TTL = 900.0  # remember our execute ids this long, so late answers never leak to the cloud
 # The stick answers only the first 10 frames of one passthrough and drops the rest without a word (seen on
@@ -87,7 +92,13 @@ class StickLink:
         self.attached_at: float | None = None
         self.last_seen: float | None = None
         self.stats = {"to_cloud": 0, "from_cloud": 0, "dropped": 0, "kept_local": 0, "buffered": 0,
-                      "local_replies": 0, "requests": 0, "request_errors": 0, "replayed": 0}
+                      "local_replies": 0, "requests": 0, "request_errors": 0, "replayed": 0,
+                      "registrations_repeated": 0}
+        self.saved_register: dict[str, Any] | None = None  # the stick's last registration, without traceId
+        self.on_register: Callable[[dict[str, Any]], None] | None = None
+        self._cloud_session = 0
+        self._session_registered = False
+        self._repeated: set[str] = set()  # traceIds of registrations wattwatch repeated
         self._now = now
         self._lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[list[dict[str, Any]]]] = {}
@@ -364,6 +375,12 @@ class StickLink:
             self.inverter_sn = data.get("deviceIdentifier") or self.inverter_sn
         elif func == stick.FUNC_REGISTER and isinstance(data, dict):
             self.inverter_sn = data.get("identifier") or self.inverter_sn
+            saved = {k: v for k, v in message.items() if k not in ("traceId", "localDateTime")}
+            if saved != self.saved_register:
+                self.saved_register = saved
+                if self.on_register:
+                    with contextlib.suppress(Exception):
+                        self.on_register(saved)
         if func not in stick.HOUSEKEEPING_REQUESTS:
             await self._forward_up(suffix, payload)
             return
@@ -385,6 +402,8 @@ class StickLink:
         if self.cloud_mode != CloudMode.OFF and self.upstream and self.upstream_ready():
             if trace_id:
                 self._housekeeping[trace_id] = func
+            if func == stick.FUNC_REGISTER:
+                self._session_registered = True
             await self._forward_up(suffix, payload)
             if trace_id:
                 loop.call_later(HOUSEKEEPING_FALLBACK,
@@ -409,6 +428,31 @@ class StickLink:
             await self._fallback_answer(func, trace_id, params)
 
     # ----- from the vendor cloud -----
+
+    def cloud_session_started(self) -> None:
+        """The relay is opening a new cloud session. Unless the stick registers in it by itself, send its last
+        registration again once the session is up, so the cloud lists the inverter online
+        (see REGISTER_AGAIN_AFTER)."""
+        self._cloud_session += 1
+        self._session_registered = False
+        self._background(self._register_again(self._cloud_session))
+
+    async def _register_again(self, session: int) -> None:
+        await asyncio.sleep(REGISTER_AGAIN_AFTER)
+        if (session != self._cloud_session or self._session_registered or not self.saved_register
+                or self.cloud_mode == CloudMode.OFF or not self.publish
+                or not (self.upstream and self.upstream_ready())):
+            return
+        trace = str(uuid.uuid4())
+        clock = datetime.now().timestamp() - (self.clock_offset or 0.0)
+        message = {**self.saved_register, "traceId": trace,
+                   "localDateTime": datetime.fromtimestamp(clock).isoformat(timespec="seconds")}
+        self._repeated.add(trace)
+        self._session_registered = True
+        await self._forward_up(stick.UP_SUFFIX, stick.dumps(message))
+        self.stats["registrations_repeated"] += 1
+        self._event("cloud", "registered the inverter with the cloud again: a new cloud session while the stick "
+                    "stayed connected")
 
     async def on_cloud_downlink(self, suffix: str, payload: bytes) -> None:
         if self.cloud_mode == CloudMode.OFF or not self.publish:
@@ -437,6 +481,10 @@ class StickLink:
                     self.inverter_id = str(device_id)
                     if self.on_inverter_id:
                         self.on_inverter_id(self.inverter_id)
+            trace_id = str((message or {}).get("traceId"))
+            if trace_id in self._repeated:
+                self._repeated.discard(trace_id)
+                return  # the answer to wattwatch's repeat of the registration: the stick did not ask
             await self.publish(suffix, payload)
             return
         if method == stick.METHOD_DOWN:

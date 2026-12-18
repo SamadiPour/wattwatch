@@ -11,6 +11,7 @@ from typing import Any
 
 from .. import __version__
 from ..config import Config, split_listen
+from ..protocol import stick
 from ..transports.link import CloudMode, StickLink
 from ..transports.server import CloudSettings, ServerSettings, StickServer
 from .alerts import AlertEngine
@@ -74,6 +75,8 @@ class App:
         link = StickLink(stick_id, device_id, CloudMode(mode), inverter_id=saved.get("inverter_id"),
                          upload_buffer=self.cfg.cloud.buffer_uploads)
         link.on_inverter_id = lambda i: self.state.update(stick_id, inverter_id=i)
+        link.saved_register = saved.get("register")
+        link.on_register = lambda r: self.state.update(stick_id, register=r)
         s = self.cfg.storage
         if self.db and s.raw_retention_days > 0:
             link.on_traffic = lambda direction, topic, payload, kind: (
@@ -86,11 +89,23 @@ class App:
         self.runners[device_id] = runner
         runner.start()
         log.info("device %s = stick %s", device_id, stick_id)
+        if self.db and not link.saved_register:
+            self._spawn(self._register_from_raw(link, device_id, stick_id))
         if self.db:
             self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
             self.stored.setdefault(device_id, {"id": device_id, "name": device_id, "first_seen": time.time()})
             self.stored[device_id]["stick_id"] = stick_id
         return link
+
+    async def _register_from_raw(self, link: StickLink, device_id: str, stick_id: str) -> None:
+        """No registration in state.json (it is kept there since 0.4.1): take the stick's latest one from the
+        stored raw messages, so a new cloud session can repeat it (StickLink.cloud_session_started)."""
+        rows = await self.db.raw(device_id, kinds=["stick:" + stick.FUNC_REGISTER], limit=1)
+        message = rows[0].get("message") if rows else None
+        if link.saved_register or not isinstance(message, dict):
+            return
+        link.saved_register = {k: v for k, v in message.items() if k not in ("traceId", "localDateTime")}
+        self.state.update(stick_id, register=link.saved_register)
 
     def device_ids(self) -> list[str]:
         """Connected inverters first, then ones only in the database."""

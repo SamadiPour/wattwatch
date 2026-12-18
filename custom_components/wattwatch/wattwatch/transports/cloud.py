@@ -110,6 +110,7 @@ class CloudRelay:
                 self.client = MqttClient.from_connect(addresses[0], self.port, self.connect_info,
                                                       tls=self._tls(), server_hostname=self.host)
                 self.client.on_message = self._on_message
+                self.link.cloud_session_started()
                 await self.client.connect()
                 await self.client.subscribe([self.prefix + stick.REQUEST_SUFFIX + "+"], qos=1)
                 self.error = None

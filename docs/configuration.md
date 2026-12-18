@@ -7,7 +7,7 @@ stay out of the file. Unknown settings are an error.
 
 | Section | Setting | Default | Meaning |
 |---|---|---|---|
-| | `data_dir` | `./data` | Where `state.json` (the inverter id from registration, runtime cloud mode; never credentials) and the database live |
+| | `data_dir` | `./data` | Where `state.json` (the inverter id from registration, the stick's last registration, runtime cloud mode; never credentials) and the database live |
 | | `log_level` | `info` | `debug` shows every relay decision |
 | `[server]` | `listen` | `0.0.0.0:8883` | Where the stick connects. The stick always uses TLS on 8883 |
 | | `tls` | `true` | `false` only for testing with a simulated stick |

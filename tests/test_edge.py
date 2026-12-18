@@ -23,10 +23,10 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-async def start_core(tmp_path, port: int) -> tuple[App, list]:
+async def start_core(tmp_path, port: int, cloud: config.Cloud | None = None) -> tuple[App, list]:
     cfg = config.Config(data_dir=str(tmp_path / "data"))
     cfg.server = config.Server(listen=f"127.0.0.1:{port}", tls=False, behind_edge=True)
-    cfg.cloud = config.Cloud(mode="off")
+    cfg.cloud = cloud or config.Cloud(mode="off")
     cfg.poll = config.Poll(interval=0.3, medium_every=0, slow_every=0, settle_seconds=0.1)
     cfg.devices = [config.Device("*", "inverter")]
     cfg.web = config.Web(enabled=False)
@@ -132,3 +132,75 @@ async def test_a_stick_that_goes_away_goes_away_in_wattwatch_too(tmp_path):
     finally:
         await app.stop()
         await edge.close()
+
+
+async def test_a_restart_registers_the_inverter_with_the_cloud_again(tmp_path, monkeypatch):
+    """Behind the edge a restarted wattwatch opens a new cloud session the stick never registered in, and the
+    cloud would list the inverter offline. wattwatch repeats the stick's last registration (saved in its
+    state) and keeps the cloud's answer to itself."""
+    import ssl as ssl_mod
+
+    from fakes import INVERTER_SN, FakeBroker
+
+    from wattwatch.transports import link as link_mod
+
+    monkeypatch.setattr(link_mod, "REGISTER_AGAIN_AFTER", 0.5)
+    crt, key = make_cert(tmp_path)
+    ctx = ssl_mod.SSLContext(ssl_mod.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt, key)
+    cloud = FakeBroker(ctx)
+    await cloud.start()
+
+    mirror = config.Cloud(mode="mirror", host="127.0.0.1", port=cloud.port, verify_tls=False)
+    core_port = free_port()
+    edge = await start_edge(tmp_path, core_port)
+    app, _ = await start_core(tmp_path, core_port, mirror)
+    dev = FakeStick(edge.port, RegisterBank(BANK))
+    await dev.start()
+
+    def registrations() -> list[dict]:
+        return [msg for msg in cloud.messages("thing/post")
+                if (msg.get("params") or {}).get("funcKey") == stick.FUNC_REGISTER]
+
+    async def answer_all() -> None:
+        for msg in registrations():
+            if msg["traceId"] not in answered:
+                answered.add(msg["traceId"])
+                _, reply = stick.stick_down(msg["traceId"], stick.REPLY_REGISTER,
+                                            {"data": {"deviceId": "4444444444444444444"}})
+                await cloud.send(PREFIX + "rpc/request/" + msg["traceId"][:8], json.dumps(reply))
+
+    answered: set[str] = set()
+    try:
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-first")
+        await wait_for(lambda: len(registrations()) == 1)
+        await answer_all()
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        await asyncio.sleep(1.0)
+        assert len(registrations()) == 1  # the stick registered in this session: nothing repeated
+
+        await app.stop()
+        app, _ = await start_core(tmp_path, core_port, mirror)  # new cloud session, the stick stays connected
+        await wait_for(lambda: len(registrations()) == 2, timeout=8)
+        again = registrations()[-1]
+        assert again["traceId"] != "tr-first" and again["params"]["data"]["identifier"] == INVERTER_SN
+        await answer_all()
+        await asyncio.sleep(0.5)
+        assert len(dev.methods(stick.METHOD_STICK_DOWN)) == 1  # the cloud's answer did not reach the stick
+        assert app.links[STICK_ID].stats["registrations_repeated"] == 1
+        assert dev.client.connected
+
+        # state.json from before 0.4.1 has no registration: it comes from the stored raw messages instead
+        await app.stop()
+        state_file = tmp_path / "data" / "state.json"
+        state = json.loads(state_file.read_text())
+        del state["sticks"][STICK_ID]["register"]
+        state_file.write_text(json.dumps(state))
+        app, _ = await start_core(tmp_path, core_port, mirror)
+        await wait_for(lambda: len(registrations()) == 3, timeout=8)
+        assert registrations()[-1]["params"]["data"]["identifier"] == INVERTER_SN
+    finally:
+        await dev.close()
+        await app.stop()
+        await edge.close()
+        await cloud.close()

@@ -1,5 +1,6 @@
-"""Small persistent state (data_dir/state.json): per stick, the inverter id handed out at registration and
-any cloud mode set at runtime. Never holds credentials."""
+"""Small persistent state (data_dir/state.json): per stick, the inverter id handed out at registration, the
+stick's last registration (serial and model codes, repeated in a new cloud session) and any cloud mode set at
+runtime. Never holds credentials."""
 
 from __future__ import annotations
 
