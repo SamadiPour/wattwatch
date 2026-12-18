@@ -6,10 +6,7 @@ from types import SimpleNamespace
 
 from wattwatch.core.bus import Bus
 from wattwatch.core.events import ChangeDetector, default_severity, duration, settings_diff
-
-SETTINGS = {"constant_charge_voltage": 54.0, "float_charge_voltage": 54.0, "back_to_grid_voltage": 49.6,
-            "back_to_battery_voltage": 53.2, "grid_low_voltage": 185, "grid_high_voltage": 264,
-            "output_priority": "GPB", "operating_mode": "UPS", "charging_priority": "PNG", "ac_charging_current": "20A"}
+from wattwatch.simulator import SETTINGS  # every named setting: a reading has settings only once all are read
 
 
 def setup():
@@ -80,3 +77,10 @@ def test_words():
     assert default_severity("guard", "x") == "critical"
     assert default_severity("cloud", "dropped a cloud message (write)") == "warning"
     assert settings_diff({"grid_low_voltage": 185}, {"grid_low_voltage": 170}) == ["Grid low voltage: 185 V → 170 V"]
+
+
+def test_a_register_read_for_the_first_time_is_no_settings_event():
+    det, events = setup()
+    det.on_reading(("inverter", r(0, **SETTINGS, settings_raw={"0x4126": 1})))
+    det.on_reading(("inverter", r(30, **SETTINGS, settings_raw={"0x4126": 1, "0x414B": 20})))
+    assert not [e for e in events if e[1] == "settings"]

@@ -55,6 +55,9 @@ HOUSEKEEPING_FALLBACK = 5.0  # seconds the cloud gets to answer the stick's hous
 CLOUD_WAIT = 15.0  # a stick that connects before the cloud relay is up waits this long for it
 REQUEST_TIMEOUT = 15.0
 OURS_TTL = 900.0  # remember our execute ids this long, so late answers never leak to the cloud
+# The stick answers only the first 10 frames of one passthrough and drops the rest without a word (seen on
+# hardware), so longer reads go out as several requests.
+MAX_FRAMES = 10
 ONLINE_WINDOW = 900.0  # the stick counts as online while it spoke to us this recently
 REPLAY_AGE = 120.0  # a periodic upload taken longer ago than this is a replay, not the current state
 
@@ -228,9 +231,23 @@ class StickLink:
         return [answers.get(f.hex().upper()) for f in frames]
 
     async def read_spans(self, spans: list[tuple[int, int]]) -> dict[tuple[int, int], list[int] | None]:
-        """Read several register spans in one passthrough exchange."""
-        frames = [modbus.build_read(start, count) for start, count in spans]
-        raw = await self.request(frames)
+        """Read several register spans, up to MAX_FRAMES per passthrough exchange. Raises LinkError only if
+        the first exchange fails; spans of a later one that fails come back as None."""
+        out: dict[tuple[int, int], list[int] | None] = {}
+        for i in range(0, len(spans), MAX_FRAMES):
+            chunk = spans[i:i + MAX_FRAMES]
+            try:
+                raw = await self.request([modbus.build_read(start, count) for start, count in chunk])
+            except LinkError:
+                if not i:
+                    raise
+                out.update(dict.fromkeys(chunk))
+                continue
+            out.update(self._decode_spans(chunk, raw))
+        return out
+
+    def _decode_spans(self, spans: list[tuple[int, int]],
+                      raw: list[bytes | None]) -> dict[tuple[int, int], list[int] | None]:
         out: dict[tuple[int, int], list[int] | None] = {}
         for (start, count), resp in zip(spans, raw, strict=True):
             try:

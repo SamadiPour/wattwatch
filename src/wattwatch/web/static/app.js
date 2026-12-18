@@ -1890,6 +1890,11 @@ function cloudCard(d) {
 const SOURCE_WORDS = {poll: 'wattwatch\'s own read', upload: 'the stick\'s periodic upload', cloud: 'an answer to the cloud (e.g. the app\'s Refresh)'};
 const SETTING_ORDER = ['output_priority', 'operating_mode', 'charging_priority', 'ac_charging_current', 'constant_charge_voltage', 'float_charge_voltage',
   'back_to_grid_voltage', 'back_to_battery_voltage', 'grid_low_voltage', 'grid_high_voltage'];
+/** Every named setting in register order, from /registers; the short list until that has loaded. */
+const settingKeys = () => {
+  const named = Object.entries(S.registers || {}).filter(([, m]) => m.group === 'setting').sort((a, b) => (a[1].address ?? 0) - (b[1].address ?? 0));
+  return named.length ? named.map(([k]) => k) : SETTING_ORDER;
+};
 const settingName = (k) => (k.startsWith('0x') ? `Register ${k}` : (S.registers?.[k]?.name || humanize(k)).replace(/ \(setting\)$/, ''));
 /** A reading value with its register's unit and precision. */
 const regValue = (k, v) => {
@@ -1909,7 +1914,7 @@ function valueGroups(r) {
   const NAMES = {grid: 'Grid', load: 'Load', output: 'Output', battery: 'Battery', bms: 'BMS', pv: 'Solar', pv1: 'Solar', pv2: 'Solar'};
   for (const [k, m] of Object.entries(meta)) {
     if (m.group === 'setting') continue;
-    const g = m.group === 'energy' ? 'Energy counters' : m.kind === 'temperature' || k === 'fan_speed' ? 'Temperatures and cooling' : NAMES[k.split('_')[0]] || 'Other';
+    const g = m.group === 'energy' ? 'Energy counters' : m.kind === 'temperature' || k.startsWith('fan_') ? 'Temperatures and cooling' : NAMES[k.split('_')[0]] || 'Other';
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push([m.name, regValue(k, r?.[k])]);
   }
@@ -1969,7 +1974,8 @@ function inverterView(main) {
       ['Requests', `${fmt(st.requests, 0)}${st.request_errors ? ` · ${fmt(st.request_errors, 0)} without answer` : ''}`],
       ['Answers kept local', fmt(st.kept_local, 0)]]));
     const rawSettings = Object.entries(r?.settings_raw || {});
-    settings.replaceChildren(...(r && SETTING_ORDER.some((k) => r[k] != null) ? [kvTable(SETTING_ORDER.map((k) => [settingName(k), settingValue(k, r[k])])),
+    const order = settingKeys();
+    settings.replaceChildren(...(r && order.some((k) => r[k] != null) ? [kvTable(order.map((k) => [settingName(k), settingValue(k, r[k])])),
       rawSettings.length ? h('details', {class: 'more'}, h('summary', null, `Other settings registers (${rawSettings.length}, not named yet)`),
         kvTable(rawSettings.map(([k, v]) => [k, `${v} (0x${v.toString(16).toUpperCase().padStart(4, '0')})`]))) : null].filter(Boolean)
       : [empty('Not read yet.', 'Settings are read every 15 minutes.')]));
@@ -1981,7 +1987,7 @@ function inverterView(main) {
       const rows = cfg.history || [];
       history.replaceChildren(rows.length ? h('ul', {class: 'history-list'}, rows.map((x, i) => {
         const older = rows[i + 1]?.data;
-        const changes = older ? Object.keys(x.data).filter((k) => older[k] !== x.data[k] && !(k.startsWith('0x') && !(k in older)))
+        const changes = older ? Object.keys(x.data).filter((k) => k in older && older[k] !== x.data[k])
           .map((k) => `${settingName(k)}: ${settingValue(k, older[k])} → ${settingValue(k, x.data[k])}`) : null;
         return h('li', null, h('b', null, older ? 'Changed' : 'First read'), ' ', timeAgo(x.ts), h('span', {class: 'muted'}, ` · ${fmtTime(x.ts)}`),
           changes?.length ? h('ul', {class: 'changes'}, changes.map((c) => h('li', null, c))) : null);

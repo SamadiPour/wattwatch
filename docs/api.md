@@ -50,7 +50,7 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 | GET | `/metrics` | Prometheus text: `wattwatch_<key>{device="..."}` for every numeric reading, plus `wattwatch_stick_connected`, `wattwatch_cloud_connected`, `wattwatch_reading_age_seconds`, counters |
 | GET | `/api/v1/overview` | Version, start time, devices, stick server, cloud and poll settings, storage, outputs, alert settings and rules with their state (no secrets) |
 | GET | `/api/v1/auth` | `{auth, token_set, changes_allowed}` |
-| GET | `/api/v1/registers` | Every reading key: name, unit, kind, decimals, group (`measurement`, `energy`, `setting`) |
+| GET | `/api/v1/registers` | Every reading key: name, register address, unit, kind, decimals, group (`measurement`, `energy`, `setting`) |
 | GET | `/api/v1/stats` | Database row counts, size, first and last reading |
 | GET | `/api/v1/devices` | Every inverter, connected or known from the database: `{id, status, reading, stick_id, connected, last_ok, poll, ...}` |
 | GET | `/api/v1/devices/{id}` | One inverter |

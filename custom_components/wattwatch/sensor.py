@@ -20,6 +20,7 @@ TEXT: tuple[tuple[str, str, bool], ...] = (
     ("charge_stage", "Charge stage", False),
     ("firmware_version", "Firmware version", True),
     ("protocol_version", "Protocol version", True),
+    ("inverter_clock", "Inverter clock", True),
     ("faults", "Faults", False),
     ("alarms", "Alarms", False),
     *((s.key, s.name, True) for s in registers.ENUM_SETTINGS),

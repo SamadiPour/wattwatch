@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import math
 import random
+import re
 import time
 from pathlib import Path
 
@@ -30,7 +31,17 @@ SERIAL = "80250900000001"
 SETTINGS = {"constant_charge_voltage": 54.0, "float_charge_voltage": 54.0, "back_to_grid_voltage": 49.6,
             "back_to_battery_voltage": 53.2, "grid_low_voltage": 185, "grid_high_voltage": 264,
             "output_priority": "GPB", "operating_mode": "UPS", "charging_priority": "PNG",
-            "ac_charging_current": "20A"}
+            "ac_charging_current": "20A", "battery_low_voltage": 48.0, "battery_shutdown_voltage": 43.2,
+            "equalization_voltage": 58.4, "equalization_time": 0, "equalization_delay": 120,
+            "equalization_interval": 30, "dual_output_cutoff_voltage": 48.0, "feed_in_power": 6.0,
+            "output_voltage_setting": "230V", "output_frequency_setting": "50Hz", "max_charging_current": "100A",
+            "battery_type": "LiFePO4", "equalization": "off", "equalize_now": "off", "dual_output_time": "off",
+            "bms_protocol": "Voltronic", "bms_id": "auto", "shutdown_soc": "20%", "back_to_battery_soc": "90%",
+            "back_to_grid_soc": "50%", "charging_off": "off", "screen_auto_off": "on",
+            "overtemperature_restart": "on", "overload_restart": "on", "overload_bypass": "off",
+            "power_saving": "off", "soft_start_after_relay": "off", "battery_open_alarm": "off",
+            "feed_in_mode": "off", "buzzer_muted": "off", "return_to_main_screen": "on", "input_change_warning": "on",
+            "max_discharging_current": "off"}
 
 
 class House:
@@ -111,7 +122,8 @@ def encode(reading: dict) -> dict[int, int]:
     for a in (registers.FAULT1_ADDR, registers.FAULT2_ADDR, registers.ALARM1_ADDR, registers.ALARM2_ADDR):
         words[a] = 0
     for s in registers.ENUM_SETTINGS:
-        words[s.address] = {v: k for k, v in s.options.items()}[reading[s.key]]
+        label, raw = reading[s.key], {v: k for k, v in s.options.items()}
+        words[s.address] = raw[label] if label in raw else int(re.sub(r"\D", "", label))
     serial = SERIAL.encode().ljust(2 * registers.SERIAL_WORDS, b"\0")
     words.update({registers.SERIAL_ADDR + i: int.from_bytes(serial[2 * i:2 * i + 2], "big")
                   for i in range(registers.SERIAL_WORDS)})

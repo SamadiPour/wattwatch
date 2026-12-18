@@ -85,3 +85,54 @@ def test_passthrough_message_shape():
     assert suffix.startswith(stick.REQUEST_SUFFIX) and suffix.endswith(msg["requestId"])
     assert msg["method"] == stick.METHOD_DOWN
     assert msg["params"] == {"cmds": [modbus.build_read(0x50, 2).hex().upper()], "executeId": "1234567890123456789"}
+
+
+def test_bus_voltage_bms_block_and_status_words():
+    words = {0x0154: 4553, 0x019A: 584, 0x019B: 1000, 0x019C: 0, 0x01A1: 0x0004, 0x01A2: 0,
+             0x008F: 0x2072, 0x0091: 0, 0x0092: 0x0010, 0x0321: 3, 0x0191: 1, 0x0198: 10200, 0x0199: 10200}
+    r = registers.decode(words)
+    assert (r["bms_link_state"], r["bms_remaining_capacity"], r["bms_full_capacity"]) == (1, 102.0, 102.0)
+    assert r["bus_voltage"] == 455.3
+    assert r["bms_charge_voltage_limit"] == 58.4
+    assert r["bms_discharge_current_limit"] == 0.0
+    assert (r["bms_comm_status"], r["bms_alarm_code"], r["bms_alarm2_code"], r["fan_status"]) == (0x2072, 16, 4, 3)
+
+
+def test_bus_and_bms_block_are_read_every_poll():
+    fast = [span for span, _ in registers.FAST]
+    assert (0x0150, 0x08) in fast and (0x0190, 0x13) in fast
+    for key in ("bus_voltage", "bms_charge_current_limit", "bms_discharge_current_limit", "bms_charge_voltage_limit",
+                "bms_alarm2_code", "bms_fault2_code", "bms_link_state", "bms_remaining_capacity"):
+        addr = registers.BY_KEY[key].address
+        assert any(s <= addr < s + n for s, n in fast), key
+
+
+def test_settings_fallback_blocks_cover_every_named_setting():
+    span, members = registers.SLOW[0]
+    named = [r.address for r in registers.REGISTERS if r.key in registers.SETTING_KEYS]
+    named += [s.address for s in registers.ENUM_SETTINGS]
+    for addr in named:
+        assert span[0] <= addr < span[0] + span[1]
+        assert any(s <= addr < s + n for s, n in members), hex(addr)
+
+
+def test_named_settings_and_inverter_markers():
+    words = {0x4100: 2, 0x4106: 0, 0x4107: 3, 0x4119: registers.OFF, 0x411E: 3, 0x411F: registers.OFF,
+             0x4120: 20, 0x4122: registers.OFF, 0x4142: registers.OFF, 0x4108: 480, 0x412F: 60, 0x4126: 1}
+    r = registers.decode(words)
+    assert (r["output_voltage_setting"], r["max_charging_current"], r["battery_type"]) == ("230V", "2A", "LiFePO4")
+    assert (r["dual_output_time"], r["bms_protocol"], r["bms_id"]) == ("off", "Voltronic", "auto")
+    assert (r["shutdown_soc"], r["back_to_grid_soc"], r["max_discharging_current"]) == ("20%", "off", "off")
+    assert registers.decode({0x4119: 120, 0x4142: 18})["dual_output_time"] == "120 min"
+    assert registers.decode({0x4142: 18})["max_discharging_current"] == "100A"
+    assert (r["battery_low_voltage"], r["feed_in_power"]) == (48.0, 6.0)
+    assert r["settings_raw"] == {"0x4126": 1}  # named settings are not repeated as raw registers
+
+
+def test_clock_and_wifi_state_are_not_settings():
+    words = {0x4134: 47, 0x4135: 29, 0x4136: 1, 0x4137: 19, 0x4138: 12, 0x4139: 26, 0x4143: 4, 0x4133: 0}
+    r = registers.decode(words)
+    assert r["inverter_clock"] == "2026-12-19 01:29:47"
+    assert r["wifi_status"] == 4
+    assert r["settings_raw"] == {"0x4133": 0}
+    assert "inverter_clock" not in registers.decode(words | {0x4138: 13})  # not a date: left out

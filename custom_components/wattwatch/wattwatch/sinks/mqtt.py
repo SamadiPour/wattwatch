@@ -45,6 +45,7 @@ TEXT_SENSORS: tuple[tuple[str, str, str, bool], ...] = (
     ("firmware_version", "Firmware version", "mdi:chip", True),
     ("protocol_version", "Protocol version", "mdi:file-document-outline", True),
     ("inverter_serial", "Serial number", "mdi:identifier", True),
+    ("inverter_clock", "Inverter clock", "mdi:clock-outline", True),
     ("fault_code", "Fault code", "mdi:numeric", True),
     ("alarm_code", "Alarm code", "mdi:numeric", True),
     *((s.key, s.name, "mdi:cog", True) for s in registers.ENUM_SETTINGS),
