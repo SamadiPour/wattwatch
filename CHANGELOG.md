@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Dashboard nits from packwatch: table headings take their column's alignment, so numbers sit under their
+  headings; a fault that is also an alarm (overtemperature) shows once in the status banner; the label/value
+  tiles go two a row on tablets; the event list has a divider under its filters and its titles wrap as whole
+  words on phones.
+
 ## 0.3.0
 
 - Fix: after a disconnect the stick replays the uploads it buffered, each with its original time. wattwatch

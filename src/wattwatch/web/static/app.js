@@ -689,6 +689,11 @@ function segmented(name, options, value, onChange, labelText) {
 function kvTable(rows) {
   return h('table', {class: 'kv'}, h('tbody', null, rows.filter(Boolean).map(([k, v]) => h('tr', null, h('th', {scope: 'row'}, k), h('td', null, v ?? DASH)))));
 }
+/** A .grid table. Each heading takes the alignment of the cells below it, so a right-aligned number sits under its heading. */
+function gridTable(cls, labels, rows) {
+  const body = h('tbody', null, rows), first = body.rows[0]?.cells || [];
+  return h('table', {class: cls}, h('thead', null, h('tr', null, labels.map((t, i) => h('th', {scope: 'col', class: first[i]?.classList.contains('num') ? 'num' : null}, t)))), body);
+}
 
 /* Readable rendering of nested settings: units from key suffixes, nested groups, tables, hex dumps. */
 const UNIT_SUFFIX = [['_micro_ohm', 'µΩ'], ['_mohm', 'mΩ'], ['_mv', 'mV'], ['_ah', 'Ah'], ['_pct', '%'], ['_us', 'µs'], ['_min', 'min'],
@@ -712,8 +717,7 @@ function renderValue(v, key = '') {
     if (!v.length) return 'none';
     if (v.every((x) => x === null || typeof x !== 'object')) return v.map((x) => x ?? DASH).join(', ');
     const cols = [...new Set(v.flatMap((x) => Object.keys(x || {})))];
-    return h('div', {class: 'table-wrap'}, h('table', {class: 'grid small'}, h('thead', null, h('tr', null, cols.map((c) => h('th', {scope: 'col'}, humanize(c))))),
-      h('tbody', null, v.map((x) => h('tr', null, cols.map((c) => h('td', null, renderValue(x?.[c], c))))))));
+    return h('div', {class: 'table-wrap'}, gridTable('grid small', cols.map(humanize), v.map((x) => h('tr', null, cols.map((c) => h('td', null, renderValue(x?.[c], c)))))));
   }
   return kvObject(v);
 }
@@ -1223,10 +1227,9 @@ function overviewView(main) {
       ['Battery charge', 'battery_soc', (v) => fmtU(v, 0, '%')], ['Battery voltage', 'battery_voltage', (v) => fmtU(v, 1, 'V')],
       ['Grid voltage', 'grid_voltage', (v) => fmtU(v, 0, 'V')], ['Lowest grid voltage', 'grid_voltage_min', (v) => fmtU(v, 0, 'V')],
       ['Inverter', 'inverter_temperature', (v) => fmtU(v, 1, '°C')]].filter(Boolean);
-    tableBox.replaceChildren(h('table', {class: 'grid small'},
-      h('thead', null, h('tr', null, h('th', {scope: 'col'}, `Time (${b >= 3600 ? `${b / 3600} h` : `${b / 60} min`} averages)`), cols.map(([t]) => h('th', {scope: 'col'}, t)))),
-      h('tbody', null, lastData.rows.slice().reverse().map((r) => h('tr', {class: outage(r) ? 'is-up' : ''},
-        h('th', {scope: 'row'}, fmtTime(r.t, b >= 86400 ? 'day' : 'short')), cols.map(([, k, f]) => h('td', {class: 'num'}, f(r[k]))))))));
+    tableBox.replaceChildren(gridTable('grid small', [`Time (${b >= 3600 ? `${b / 3600} h` : `${b / 60} min`} averages)`, ...cols.map(([t]) => t)],
+      lastData.rows.slice().reverse().map((r) => h('tr', {class: outage(r) ? 'is-up' : ''},
+        h('th', {scope: 'row'}, fmtTime(r.t, b >= 86400 ? 'day' : 'short')), cols.map(([, k, f]) => h('td', {class: 'num'}, f(r[k])))))));
   }
 
   function renderBanner() {
@@ -1237,8 +1240,9 @@ function overviewView(main) {
       chips.push(chip(stateWord(r.inverter_state), `state-chip ${cls}`));
     }
     if (gridDown(r) && gridLostAt) chips.push(h('span', {class: 'chip chip-warn'}, icon('warning', 'chip-icon'), `Grid down for ${fmtHours(now() - gridLostAt)}`));
-    for (const f of r?.faults || []) chips.push(h('span', {class: 'chip chip-crit'}, icon('critical', 'chip-icon'), f));
-    for (const a of r?.alarms || []) chips.push(h('span', {class: 'chip chip-warn'}, icon('warning', 'chip-icon'), a));
+    const faults = r?.faults || [], alarms = (r?.alarms || []).filter((a) => !faults.includes(a)); // e.g. Overtemperature is in both: show it once
+    for (const f of faults) chips.push(h('span', {class: 'chip chip-crit'}, icon('critical', 'chip-icon'), f));
+    for (const a of alarms) chips.push(h('span', {class: 'chip chip-warn'}, icon('warning', 'chip-icon'), a));
     if (r?.charge_stage && r.charge_stage !== 'not_charging') chips.push(chip(`Charge stage: ${words(r.charge_stage).toLowerCase()}`, 'chip-info'));
     const c = x.status?.cloud, mode = x.status?.cloud_mode;
     if (mode) {
@@ -1439,18 +1443,16 @@ function energyView(main) {
       ['Battery in', (x) => kwh(x.battery_charge_kwh)], ['Battery out', (x) => kwh(x.battery_discharge_kwh)], ['Without grid', (x) => (x.grid_off_s > 0 ? fmtHours(x.grid_off_s) : DASH)],
       ['Battery', (x) => (isNum(x.soc_min) ? `${fmt(x.soc_min, 0)}–${fmt(x.soc_max, 0)} %` : DASH)], ['Grid voltage', (x) => (isNum(x.grid_voltage_min) ? `${fmt(x.grid_voltage_min, 0)}–${fmt(x.grid_voltage_max, 0)} V` : DASH)],
       ['Peak load', (x) => absW(x.load_power_max)]].filter(Boolean);
-    table.replaceChildren(data.length ? h('div', {class: 'table-wrap'}, h('table', {class: 'grid small'},
-      h('thead', null, h('tr', null, cols.map(([t]) => h('th', {scope: 'col'}, t)))),
-      h('tbody', null, data.slice().reverse().map((x) => h('tr', null, cols.map(([, f], i) => (i ? h('td', {class: 'num'}, f(x)) : h('th', {scope: 'row'}, f(x))))))))) : empty('No data in this period.', 'Daily figures are built from the hourly summaries.'));
+    table.replaceChildren(data.length ? h('div', {class: 'table-wrap'}, gridTable('grid small', cols.map(([t]) => t),
+      data.slice().reverse().map((x) => h('tr', null, cols.map(([, f], i) => (i ? h('td', {class: 'num'}, f(x)) : h('th', {scope: 'row'}, f(x)))))))) : empty('No data in this period.', 'Daily figures are built from the hourly summaries.'));
   }
   function drawCounters() {
     const r = S.readings[d.id] || {};
     const lines = [['Grid import', 'grid_import'], ['Fed into the grid', 'grid_feed_in'], ['Load (output)', 'output_energy'],
       hasPV(r) && ['Solar', 'pv_energy', '_all']].filter(Boolean);
-    counters.replaceChildren(h('div', {class: 'table-wrap'}, h('table', {class: 'grid'},
-      h('thead', null, h('tr', null, ['', 'Today', 'This month', 'This year', 'Total'].map((t) => h('th', {scope: 'col'}, t)))),
-      h('tbody', null, lines.map(([name, k, suffix = '']) => h('tr', null, h('th', {scope: 'row'}, name),
-        ['today', 'month', 'year', 'total'].map((p) => h('td', {class: 'num'}, kwh(r[`${k}_${p}${suffix}`])))))))));
+    counters.replaceChildren(h('div', {class: 'table-wrap'}, gridTable('grid', ['', 'Today', 'This month', 'This year', 'Total'],
+      lines.map(([name, k, suffix = '']) => h('tr', null, h('th', {scope: 'row'}, name),
+        ['today', 'month', 'year', 'total'].map((p) => h('td', {class: 'num'}, kwh(r[`${k}_${p}${suffix}`]))))))));
   }
   async function load() {
     try {
@@ -1771,12 +1773,11 @@ function systemView(main) {
   }
   function drawRules() {
     const rules = S.overview?.rules || [];
-    rulesBox.replaceChildren(rules.length ? h('div', {class: 'table-wrap'}, h('table', {class: 'grid'},
-      h('thead', null, h('tr', null, ['Rule', 'Condition', 'For', 'Repeat', 'Severity', 'Active on'].map((t) => h('th', {scope: 'col'}, t)))),
-      h('tbody', null, rules.map((r) => h('tr', {class: r.active?.length ? 'is-up' : ''}, h('th', {scope: 'row'}, r.name, r.builtin ? h('span', {class: 'muted small'}, ' · built in') : null),
+    rulesBox.replaceChildren(rules.length ? h('div', {class: 'table-wrap'}, gridTable('grid', ['Rule', 'Condition', 'For', 'Repeat', 'Severity', 'Active on'],
+      rules.map((r) => h('tr', {class: r.active?.length ? 'is-up' : ''}, h('th', {scope: 'row'}, r.name, r.builtin ? h('span', {class: 'muted small'}, ' · built in') : null),
         h('td', null, h('code', null, r.when)), h('td', null, r.for), h('td', null, r.repeat === '0' ? DASH : r.repeat),
         h('td', null, chip(r.severity, r.severity === 'critical' ? 'chip-crit' : r.severity === 'warning' ? 'chip-warn' : '')),
-        h('td', null, r.active?.length ? h('span', {class: 'chips'}, r.active.map((x) => chip(devName(x), 'chip-crit'))) : h('span', {class: 'muted'}, 'not active'))))))) : empty('No alert rules.'));
+        h('td', null, r.active?.length ? h('span', {class: 'chips'}, r.active.map((x) => chip(devName(x), 'chip-crit'))) : h('span', {class: 'muted'}, 'not active')))))) : empty('No alert rules.'));
   }
   const yes = (v) => (v ? h('span', {class: 'ok-text'}, 'on') : h('span', {class: 'muted'}, 'off'));
   function drawAccess() {
