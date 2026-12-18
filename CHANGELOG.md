@@ -6,9 +6,6 @@
   vendor's load balancer pins a client to one backend with a cookie (`acw_tc`), and a session only exists on the
   backend that made it; the import now keeps cookies like a browser and sends its token as the `x-auth-token`
   cookie, as the web app does.
-
-## Unreleased
-
 - A live demo of the dashboard on GitHub Pages (https://ahbanavi.github.io/wattwatch/), built by
   `scripts/build_pages.py` from the simulated inverter: no server, everything computed in the browser
   (from packwatch). The simulator's power cuts now fall in the local morning, its history carries a settings
