@@ -94,4 +94,4 @@ wattwatch is not affiliated with WattSeek, CVTE, MAXHUB, JSD Solar or any invert
 
 ## License
 
-MIT
+MIT. Third-party notices: [NOTICE.md](NOTICE.md).

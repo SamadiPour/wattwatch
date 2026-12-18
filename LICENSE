@@ -19,13 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----------------------------------------------------------------------------
-Portions are adapted from these MIT-licensed projects; their notices apply to
-those portions (marked in each file's header):
-
-- packwatch, Copyright (c) 2026 SamadiPour — https://github.com/SamadiPour/packwatch
-  (MQTT 3.1.1 code, DNS lookup, stick server, cloud relay, event bus)
-- wattseek-wifi and wattseek-ble, Copyright (c) 2026 dimagord —
-  https://github.com/dimagord/wattseek-wifi, https://github.com/dimagord/wattseek-ble
-  (the stick's cloud protocol, Modbus framing, register map, status tables)
