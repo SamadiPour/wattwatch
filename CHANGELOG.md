@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- Fix: `import-cloud` imported nothing when the cloud answered in English (it does for an English session; the
+  series names follow the session's language). Both the English and the Chinese names are mapped now, and a
+  day whose series are all unknown is an error that names them, instead of a silent "nothing to import".
+
 ## 0.3.2
 
 - Fix: `import-cloud` was refused right after a successful login ("the cloud refused the session"). The

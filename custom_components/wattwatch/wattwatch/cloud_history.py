@@ -5,8 +5,9 @@ inverter was added. Its *History data* page reads them a day at a time from
 
     GET <host>/apis/common/proxy/sysApiCommon/analysis/device/<inverter id>/history/day/<YYYY-MM-DD>
 
-which answers ``{"code": "000200", "data": [{"name", "unit", "timeValues": [{"<local time>": "<value>"}]}]}``
-with Chinese series names, the same whatever the page's language. This module maps those series onto
+which answers ``{"code": "000200", "data": [{"name", "unit", "timeValues": [{"<local time>": "<value>"}]}]}``.
+The series names come in the session's language (Chinese or English, whatever the ``x-locale`` header asks), so
+both are mapped. This module maps those series onto
 wattwatch's keys and stores them as readings with ``source = "cloud"``, skipping any time wattwatch already
 has a reading for, so it can fill the time before wattwatch was set up or a gap later.
 
@@ -57,6 +58,39 @@ SERIES: dict[str, str] = {
     "当日光伏发电量": "pv_generation_today", "当月光伏发电量": "pv_generation_month",
     "当年光伏发电量": "pv_generation_year", "总光伏发电量": "pv_generation_total",
 }
+# The same series as the web app names them in English.
+SERIES_EN: dict[str, str] = {
+    "Grid voltage": "grid_voltage", "Grid current": "grid_current", "Grid frequency": "grid_frequency",
+    "Grid power": "grid_power",
+    "Output voltage": "load_voltage", "Output current": "load_current", "Output frequency": "load_frequency",
+    "Output active power": "load_power", "Output apparent power": "load_apparent_power",
+    "Output percentage": "load_percentage",
+    "Battery voltage": "battery_voltage", "Battery current": "battery_current",
+    "Battery capacity(Percentage)": "battery_soc", "Battery power": "battery_power",
+    "PV1 voltage": "pv1_voltage", "PV1 current": "pv1_current", "PV1 power": "pv1_power",
+    "PV2 voltage": "pv2_voltage", "PV2 current": "pv2_current", "PV2 power": "pv2_power",
+    "BMS-Single core maximum temperature": "bms_cell_temperature_max", "BMS-Real time SOC": "bms_soc_realtime",
+    "BMS-Average SOH": "bms_soh", "BMS-Maximum charging current": "bms_charge_current_limit",
+    "BMS-Maximum discharge current": "bms_discharge_current_limit",
+    "Electricity fed into grid of the day": "grid_feed_in_today",
+    "Electricity fed into grid of the month": "grid_feed_in_month",
+    "Electricity fed into grid of the year": "grid_feed_in_year",
+    "Total electricity fed into grid": "grid_feed_in_total",
+    "Electricity purchased of the day": "grid_import_today", "Electricity purchased of the month": "grid_import_month",
+    "Electricity purchased of the year": "grid_import_year", "Total electricity purchased": "grid_import_total",
+    "Electricity outputed of the day": "output_energy_today",
+    "Electricity outputed of the month": "output_energy_month",
+    "Electricity outputed of the year": "output_energy_year", "Total electricity outputed": "output_energy_total",
+    "PV power generation of the day": "pv_generation_today", "PV power generation of the month": "pv_generation_month",
+    "PV power generation of the year": "pv_generation_year", "Total PV power generation": "pv_generation_total",
+}
+
+
+def _norm(name: str) -> str:
+    return "".join(str(name).split()).lower()
+
+
+KEYS: dict[str, str] = {_norm(k): v for k, v in {**SERIES, **SERIES_EN}.items()}
 NEGATE = frozenset({"grid_power"})
 INTEGERS = frozenset({"grid_power", "load_power", "load_apparent_power", "battery_power", "pv1_power",
                       "pv2_power", "battery_soc", "bms_soc_realtime", "bms_soh"})
@@ -80,7 +114,7 @@ def parse_day(series: list[dict[str, Any]], tz: dt.tzinfo) -> list[dict[str, Any
     """One day's history answer (its ``data`` list) as readings, oldest first."""
     rows: dict[str, dict[str, Any]] = {}
     for s in series:
-        key = SERIES.get(str(s.get("name", "")).strip())
+        key = KEYS.get(_norm(s.get("name", "")))
         if key is None:
             continue
         for item in s.get("timeValues") or []:
@@ -100,6 +134,10 @@ def parse_day(series: list[dict[str, Any]], tz: dt.tzinfo) -> list[dict[str, Any
             continue
         out.append({"ts": local.timestamp(), "source": "cloud", **rows[stamp]})
     return out
+
+
+def unknown_names(series: list[dict[str, Any]]) -> list[str]:
+    return [str(s.get("name")) for s in series if _norm(s.get("name", "")) not in KEYS]
 
 
 def not_covered(readings: Iterable[dict[str, Any]], stored: list[float],

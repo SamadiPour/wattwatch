@@ -52,6 +52,18 @@ def test_parse_day_maps_signs_and_times():
     assert all("电池低压点" not in r and len(r) <= 10 for r in rows)
 
 
+def test_english_names_map_the_same():
+    english = [{"name": "Grid power", "unit": "W", "timeValues": [{"2026-12-18 09:00:14": "-1082.00"}]},
+               {"name": "Battery capacity(Percentage)", "unit": "%", "timeValues": [{"2026-12-18 09:00:14": "98"}]},
+               {"name": "Total electricity purchased", "unit": "kWh",
+                "timeValues": [{"2026-12-18 09:00:14": "59.75"}]},
+               {"name": "Constant voltage", "unit": "V", "timeValues": [{"2026-12-18 09:00:14": "54.0"}]}]
+    (r,) = ch.parse_day(english, TEHRAN)
+    assert (r["grid_power"], r["battery_soc"], r["grid_import_total"]) == (1082, 98, 59.75)
+    assert ch.unknown_names(english) == ["Constant voltage"]
+    assert set(ch.SERIES_EN.values()) == set(ch.SERIES.values())
+
+
 def test_every_mapped_key_is_a_stored_column():
     from wattwatch.storage.schema import MEASUREMENTS
     assert set(ch.SERIES.values()) <= set(MEASUREMENTS)

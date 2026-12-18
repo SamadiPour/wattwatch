@@ -286,7 +286,12 @@ def cmd_import_cloud(args: argparse.Namespace) -> int:
     readings = {r["ts"]: r for _, series in batches for r in ch.parse_day(series, tz)}
     found = [readings[t] for t in sorted(readings)]
     if not found:
-        print("nothing to import")
+        names = sorted({n for _, series in batches for n in ch.unknown_names(series)})
+        if names:
+            print("the cloud's series names are not known to this wattwatch, nothing imported: "
+                  + ", ".join(names[:12]), file=sys.stderr)
+            return 1
+        print("nothing to import (the cloud has no readings for those days)")
         return 0
 
     async def work() -> int:
