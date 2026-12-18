@@ -69,24 +69,39 @@ class FakeCloud(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
 
-    def _send(self, payload: dict) -> None:
+    def _send(self, payload: dict, sticky: bool = False) -> None:
         body = json.dumps(payload).encode()
         self.send_response(200)
+        if sticky:
+            self.send_header("Set-Cookie", "acw_tc=NODE7;path=/;HttpOnly;Max-Age=1800")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def _cookies(self) -> dict[str, str]:
+        out = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.seen.append(("POST", self.path, body["password"]))
         ok = body == {"username": "me@example.com", "password": hashlib.md5(b"s3cret").hexdigest()}
-        self._send({"status": 0, "data": {"token": "TOKEN"}} if ok else {"status": 1, "message": "bad login"})
+        # Like the real cloud: the load balancer pins the client to the backend that holds its session.
+        self._send({"status": 0, "data": {"token": "TOKEN"}} if ok else {"status": 1, "message": "bad login"},
+                   sticky=True)
 
     def do_GET(self) -> None:
-        self.seen.append(("GET", self.path, self.headers.get("x-auth-token", "")))
-        if self.headers.get("x-auth-token") != "TOKEN":
-            self._send({"code": "010000", "msg": "not logged in"})
+        cookies = self._cookies()
+        self.seen.append(("GET", self.path, cookies.get("x-auth-token", "")))
+        if cookies.get("x-auth-token") != "TOKEN" or cookies.get("acw_tc") != "NODE7":
+            self._send({"code": "010000", "msg": "登录超时"})
+        elif self.path.startswith("/apis/account/user"):
+            self._send({"status": 0, "data": {"name": "me"}})
         elif "/plant/page" in self.path:
             self._send({"code": "000200", "data": {"data": [{"plantId": "P1", "plantName": "Test",
                                                              "createTime": "2026-12-17 12:24:39(UTC+03:30)"}]}})

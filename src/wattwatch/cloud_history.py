@@ -10,6 +10,10 @@ with Chinese series names, the same whatever the page's language. This module ma
 wattwatch's keys and stores them as readings with ``source = "cloud"``, skipping any time wattwatch already
 has a reading for, so it can fill the time before wattwatch was set up or a gap later.
 
+The cloud sits behind a load balancer that pins a client to one backend with a cookie (`acw_tc`); a login
+session only exists on the backend that made it. So the client keeps cookies like a browser, and sends its
+session token as the `x-auth-token` cookie, as the web app does.
+
 Reading the cloud needs the account's login (the same as the web app's; the password is sent as its MD5,
 as the web app does, and never stored) or a session token copied from a logged-in browser (the
 ``x-auth-token`` cookie). wattwatch only reads: it never sends anything but these GET requests and the login.
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import http.cookiejar
 import json
 import time
 import urllib.error
@@ -116,19 +121,31 @@ class CloudClient:
         self.host = host.rstrip("/")
         if not self.host.startswith(("http://", "https://")):
             self.host = "https://" + self.host
-        self.token = token
         self.timeout = timeout
         self.pause = PAUSE if pause is None else pause
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.token = ""
+        if token:
+            self.set_token(token)
+
+    def set_token(self, token: str) -> None:
+        """Use a session token: as the x-auth-token cookie (what the cloud reads) and header."""
+        self.token = token
+        domain = urllib.parse.urlsplit(self.host).hostname or ""
+        self.jar.set_cookie(http.cookiejar.Cookie(
+            0, "x-auth-token", token, None, False, domain, False, False, "/", True, False, None, False, None, None,
+            {}))
 
     def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        headers = {"Content-Type": "application/json", "x-locale": "en", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "x-locale": "en", "Accept": "application/json",
+                   "User-Agent": "wattwatch import-cloud"}
         if self.token:
             headers["x-auth-token"] = self.token
-            headers["Cookie"] = f"x-auth-token={self.token}"
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.host + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self.opener.open(req, timeout=self.timeout) as r:
                 payload = json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             if e.code == 401:
@@ -154,7 +171,8 @@ class CloudClient:
         token = data.get("token") if isinstance(data, dict) else None
         if not token:
             raise CloudError(f"login failed ({hint})")
-        self.token = token
+        self.set_token(token)
+        self._call("GET", "/apis/account/user?url=%2Fpages%2Fweb%2Fhome%2Findex")  # what the web app does next
 
     @staticmethod
     def _items(data: Any) -> list[dict[str, Any]]:
