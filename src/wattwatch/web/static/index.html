@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1012" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="wattwatch: local inverter monitor dashboard">
+  <title>wattwatch</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <!-- Classic (blocking) script: applies the saved theme before the first paint, then waits for the DOM. -->
+  <script src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#/overview" aria-label="wattwatch home">
+      <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13.4 2.8 5.2 13.6h6.1L10.4 21.2l8.4-11.2h-6.2Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg></span>
+      <span>wattwatch</span>
+    </a>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#/overview" data-view="overview">Overview</a>
+      <a href="#/energy" data-view="energy">Energy</a>
+      <a href="#/events" data-view="events">Events</a>
+      <a href="#/inverter" data-view="inverter">Inverter</a>
+      <a href="#/export" data-view="export">Export</a>
+      <a href="#/system" data-view="system">System</a>
+    </nav>
+    <div class="top-actions">
+      <label class="device-pick" hidden><span class="sr-only">Inverter</span><select id="device"></select></label>
+      <span id="live" class="live live-connecting" role="status"><i class="dot" aria-hidden="true"></i><span>Connecting</span></span>
+      <button id="theme" class="icon-btn" type="button" aria-label="Switch theme"></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <noscript><p>The wattwatch dashboard needs JavaScript. The REST API is at /api/v1/overview.</p></noscript>
+  </main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+</body>
+</html>

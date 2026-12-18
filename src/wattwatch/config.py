@@ -82,10 +82,21 @@ class Mqtt:
 
 
 @dataclass(slots=True)
+class Storage:
+    enabled: bool = True
+    path: str = "wattwatch.db"  # relative to data_dir
+    sample_interval: float = 0.0  # keep at most one reading per N seconds (0 = every reading)
+    retention_days: float = 0.0  # delete readings older than this (0 = never); hourly rollups always stay
+    event_retention_days: float = 0.0
+
+
+@dataclass(slots=True)
 class Web:
     enabled: bool = False
     listen: str = "127.0.0.1:8080"
     token: str = ""
+    auth: str = "changes"  # changes: the token is needed for changes only | all: for everything | none
+    cors: bool = False
 
 
 @dataclass(slots=True)
@@ -109,9 +120,15 @@ class Config:
     cloud: Cloud = field(default_factory=Cloud)
     poll: Poll = field(default_factory=Poll)
     devices: list[Device] = field(default_factory=list)
+    storage: Storage = field(default_factory=Storage)
     mqtt: Mqtt = field(default_factory=Mqtt)
     web: Web = field(default_factory=Web)
     alerts: Alerts = field(default_factory=Alerts)
+
+    @property
+    def db_path(self) -> str:
+        p = Path(self.storage.path)
+        return str(p if p.is_absolute() else Path(self.data_dir) / p)
 
     def device_for(self, stick_id: str) -> Device | None:
         """The [[devices]] entry for a stick; None if devices are listed and none matches."""
@@ -136,7 +153,8 @@ def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
 
 def from_dict(raw: dict[str, Any]) -> Config:
     raw = expand(raw)
-    sections = {"server": Server, "cloud": Cloud, "poll": Poll, "mqtt": Mqtt, "web": Web, "alerts": Alerts}
+    sections = {"server": Server, "cloud": Cloud, "poll": Poll, "storage": Storage, "mqtt": Mqtt, "web": Web,
+                "alerts": Alerts}
     kw: dict[str, Any] = {}
     for key, value in raw.items():
         if key in sections:
@@ -149,6 +167,8 @@ def from_dict(raw: dict[str, Any]) -> Config:
             raise ValueError(f"unknown setting {key!r}")
     cfg = Config(**kw)
     CloudMode(cfg.cloud.mode)  # validates
+    if cfg.web.auth not in ("changes", "all", "none"):
+        raise ValueError("web.auth must be changes, all or none")
     return cfg
 
 

@@ -1,10 +1,12 @@
-"""The daemon: config -> stick server, one DeviceRunner per stick, sinks, web API and alerts."""
+"""The daemon: config -> stick server, one DeviceRunner per stick, storage, sinks, web API and alerts."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import os
+import time
 from typing import Any
 
 from .. import __version__
@@ -14,20 +16,26 @@ from ..transports.server import CloudSettings, ServerSettings, StickServer
 from .alerts import AlertEngine
 from .bus import Bus
 from .device import DeviceRunner
+from .events import ChangeDetector, default_severity, settings_of
 from .state import StateStore
 
 log = logging.getLogger(__name__)
 
 STATUS_EVERY = 30.0
+ROLLUP_EVERY = 120.0
+PRUNE_EVERY = 86400.0
+APP_DEVICE = "wattwatch"  # device id of wattwatch's own events
 
 
 class App:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
+        self.started = time.time()
         self.bus = Bus()
         self.state = StateStore(cfg.data_dir)
         self.links: dict[str, StickLink] = {}  # stick id -> link
         self.runners: dict[str, DeviceRunner] = {}  # device id -> runner
+        self.stored: dict[str, dict[str, Any]] = {}  # device id -> devices row (inverters seen before)
         host, port = split_listen(cfg.server.listen, 8883)
         self.server = StickServer(
             ServerSettings(host, port, cfg.server.certfile or None, cfg.server.keyfile or None, cfg.server.tls,
@@ -35,11 +43,19 @@ class App:
             self._resolve_link,
             cloud=CloudSettings(cfg.cloud.host, cfg.cloud.port, cfg.cloud.resolver or None, cfg.cloud.verify_tls),
             on_relay=lambda stick_id, _state: self._relay_changed(stick_id))
+        self.detector = ChangeDetector(self)
         self.alerts = AlertEngine(self, cfg.alerts)
+        self.db: Any = None
+        if cfg.storage.enabled:
+            from ..storage import Database
+            self.db = Database(cfg.db_path)
         self.sinks: list[Any] = []
         self.web: Any = None
         self._tasks: list[asyncio.Task] = []
         self._stopping = False
+        self._last_stored: dict[str, float] = {}
+        self._last_settings: dict[str, dict[str, Any]] = {}
+        self._known_sn: dict[str, str] = {}
 
     # ----- devices -----
 
@@ -57,13 +73,22 @@ class App:
         link = StickLink(stick_id, device_id, CloudMode(mode), inverter_id=saved.get("inverter_id"),
                          upload_buffer=self.cfg.cloud.buffer_uploads)
         link.on_inverter_id = lambda i: self.state.update(stick_id, inverter_id=i)
-        link.on_event = lambda kind, msg, data: self.bus.publish("event", (device_id, kind, msg, data))
+        link.on_event = lambda kind, msg, data: self.bus.publish(
+            "event", (device_id, kind, msg, {"severity": default_severity(kind, msg), **data}))
         runner = DeviceRunner(self, link, device_id, self.cfg.poll)
         self.links[stick_id] = link
         self.runners[device_id] = runner
         runner.start()
         log.info("device %s = stick %s", device_id, stick_id)
+        if self.db:
+            self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
+            self.stored.setdefault(device_id, {"id": device_id, "name": device_id, "first_seen": time.time()})
+            self.stored[device_id]["stick_id"] = stick_id
         return link
+
+    def device_ids(self) -> list[str]:
+        """Connected inverters first, then ones only in the database."""
+        return [*self.runners, *(d for d in self.stored if d not in self.runners)]
 
     def set_cloud_mode(self, device_id: str, mode: str) -> None:
         runner = self.runners[device_id]
@@ -97,6 +122,54 @@ class App:
             **{k: v for k, v in link.stats.items()},
         }
 
+    def _offline_status(self, device_id: str) -> dict[str, Any]:
+        row = self.stored.get(device_id, {})
+        saved = self.state.stick(row.get("stick_id") or "")
+        return {"device": device_id, "version": __version__, "stick_connected": False, "stick_online": False,
+                "inverter_sn": row.get("inverter_sn"), "cloud_mode": saved.get("cloud_mode") or self.cfg.cloud.mode,
+                "cloud": {"state": "waiting for the stick", "error": None, "host": None}, "reading_age": None,
+                "last_source": None, "polls_ok": 0, "polls_failed": 0, "stick_signal": None,
+                "stick_upload_minutes": None}
+
+    def device_view(self, device_id: str) -> dict[str, Any]:
+        runner = self.runners.get(device_id)
+        row = self.stored.get(device_id) or {}
+        status = self.status(runner) if runner else self._offline_status(device_id)
+        if not status.get("inverter_sn"):
+            status["inverter_sn"] = row.get("inverter_sn")
+        return {
+            "id": device_id, "name": device_id, "status": status,
+            "reading": runner.reading if runner else None,
+            "stick_id": runner.link.stick_id if runner else row.get("stick_id"),
+            "connected": bool(runner and runner.link.attached),
+            "last_ok": runner.last_reading if runner else None,
+            "poll": {"interval": self.cfg.poll.interval, "medium_every": self.cfg.poll.medium_every,
+                     "slow_every": self.cfg.poll.slow_every},
+            "cloud_config_mode": self.cfg.cloud.mode,
+            "first_seen": row.get("first_seen"),
+        }
+
+    def overview(self) -> dict[str, Any]:
+        a, s = self.cfg.alerts, self.cfg.storage
+        return {
+            "version": __version__, "started": self.started,
+            "devices": [self.device_view(d) for d in self.device_ids()],
+            "server": {"listen": self.cfg.server.listen, "tls": self.cfg.server.tls,
+                       "allow_from": list(self.cfg.server.allow_from),
+                       "sticks": sorted(sid for sid, link in self.links.items() if link.attached)},
+            "cloud": {"mode": self.cfg.cloud.mode, "host": self.cfg.cloud.host},
+            "poll": {"interval": self.cfg.poll.interval, "medium_every": self.cfg.poll.medium_every,
+                     "slow_every": self.cfg.poll.slow_every},
+            "storage": {"enabled": bool(self.db), "file": os.path.basename(self.cfg.db_path) if self.db else None,
+                        "sample_interval": s.sample_interval, "retention_days": s.retention_days,
+                        "event_retention_days": s.event_retention_days},
+            "sinks": {type(x).__name__.removesuffix("Sink").lower(): x.describe() for x in self.sinks},
+            "alerts": {"telegram": bool(a.telegram_token and a.telegram_chat), "webhook": bool(a.webhook),
+                       "ntfy": bool(a.ntfy), "on": list(a.on), "stick_offline_minutes": a.stick_offline_minutes,
+                       "cloud_down_minutes": a.cloud_down_minutes, "stale_minutes": a.stale_minutes},
+            "web": {"auth": self.cfg.web.auth, "token_set": bool(self.cfg.web.token)},
+        }
+
     def status_changed(self, runner: DeviceRunner) -> None:
         if self._stopping:
             return
@@ -109,9 +182,86 @@ class App:
             for runner in list(self.runners.values()):
                 self.status_changed(runner)
 
+    # ----- recording -----
+
+    def _spawn(self, coro: Any) -> None:
+        try:
+            t = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:  # no running loop
+            coro.close()
+            return
+        self._tasks.append(t)
+        t.add_done_callback(lambda x: self._tasks.remove(x) if x in self._tasks else None)
+
+    def _record(self, item: tuple[str, dict[str, Any]]) -> None:
+        device, reading = item
+        ts = reading.get("ts") or time.time()
+        interval = self.cfg.storage.sample_interval
+        if not interval or ts - self._last_stored.get(device, 0) >= interval:
+            self._last_stored[device] = ts
+            self.db.add_sample(device, reading)
+        settings = settings_of(reading)
+        if settings is not None and settings != self._last_settings.get(device):
+            self._last_settings[device] = settings
+            self._spawn(self.db.add_config(device, "settings", settings, ts))
+
+    def _store_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:
+        device, kind, message, data = item
+        data = dict(data)
+        severity = data.pop("severity", None) or default_severity(kind, message)
+        log.log(logging.WARNING if severity != "info" else logging.INFO, "%s %s: %s", device, kind, message)
+        self._spawn(self.db.add_event(device, time.time(), kind, severity, message, data))
+
+    def _store_status(self, item: tuple[str, dict[str, Any]]) -> None:
+        device, st = item
+        sn = st.get("inverter_sn")
+        if sn and self._known_sn.get(device) != sn:
+            self._known_sn[device] = sn
+            runner = self.runners.get(device)
+            self._spawn(self.db.upsert_device(device, device, runner.link.stick_id if runner else "", sn))
+            self.stored.setdefault(device, {"id": device, "name": device})["inverter_sn"] = sn
+
+    async def _maintenance(self) -> None:
+        from ..storage.rollup import catch_up, rollup
+        try:
+            n = await catch_up(self.db)
+            if n:
+                log.info("rolled up %d hour(s) of readings", n)
+        except Exception:
+            log.exception("rollup catch-up failed")
+        last_prune = 0.0
+        while True:
+            await asyncio.sleep(ROLLUP_EVERY)
+            try:
+                for device in list(self.runners):
+                    await rollup(self.db, device)
+                s = self.cfg.storage
+                if time.time() - last_prune > PRUNE_EVERY and (s.retention_days or s.event_retention_days):
+                    last_prune = time.time()
+                    pruned = await self.db.prune(s.retention_days, s.event_retention_days)
+                    if any(pruned.values()):
+                        log.info("pruned %s", pruned)
+            except Exception:
+                log.exception("storage maintenance failed")
+
     # ----- lifecycle -----
 
     async def start(self) -> None:
+        if self.db:
+            try:
+                await self.db.open()
+            except Exception:
+                # History is a nice-to-have; the relay keeps the vendor app working and must start regardless.
+                log.exception("cannot open the database %s; running without storage", self.cfg.db_path)
+                self.db = None
+        if self.db:
+            self.stored = {d["id"]: d for d in await self.db.devices()}
+            self.bus.subscribe("reading", self._record)
+            self.bus.subscribe("event", self._store_event)
+            self.bus.subscribe("status", self._store_status)
+            await self.db.add_event(APP_DEVICE, time.time(), "app", "info", f"wattwatch {__version__} started")
+            self._tasks.append(asyncio.create_task(self._maintenance(), name="storage"))
+        self.detector.start()
         if self.cfg.mqtt.enabled:
             from ..sinks.mqtt import MqttSink
             self.sinks.append(MqttSink(self, self.cfg.mqtt))
@@ -120,7 +270,7 @@ class App:
         if self.cfg.web.enabled:
             from ..web.server import WebServer
             host, port = split_listen(self.cfg.web.listen, 8080)
-            self.web = WebServer(self, host, port, self.cfg.web.token)
+            self.web = WebServer(self, host, port)
             await self.web.start()
         self.alerts.start()
         await self.server.start()
@@ -129,8 +279,11 @@ class App:
 
     async def stop(self) -> None:
         self._stopping = True
-        for t in self._tasks:
+        for t in list(self._tasks):
             t.cancel()
+        for t in list(self._tasks):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
         await self.server.close()
         for runner in self.runners.values():
             await runner.stop()
@@ -138,6 +291,8 @@ class App:
             await self.web.stop()
         for sink in self.sinks:
             await sink.stop()
+        if self.db and self.db.is_open:
+            await self.db.close()
 
     async def run_forever(self) -> None:
         await self.start()

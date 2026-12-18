@@ -5,6 +5,8 @@
   wattwatch cert DIR               make a self-signed certificate for the stick-facing TLS listener
   wattwatch config                 print an example config
   wattwatch decode [FILE]          decode a stick message (JSON) from a file or stdin
+  wattwatch export [options]       readings, events, daily energy or settings as CSV, JSON, JSON Lines, InfluxDB
+  wattwatch db info|backup|prune|vacuum|rollup   look after the database (safe while wattwatch runs)
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import datetime as dt
 import json
 import logging
 import os
@@ -19,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from importlib import resources
 from pathlib import Path
 
@@ -135,6 +139,91 @@ def cmd_decode(args: argparse.Namespace) -> int:
     return 0
 
 
+def _config(args: argparse.Namespace) -> config.Config:
+    path = args.config or os.environ.get("WATTWATCH_CONFIG") or "wattwatch.toml"
+    return config.load(path) if Path(path).exists() or args.config else config.Config()
+
+
+def _when(text: str | None, default: float) -> float:
+    """'7d', '12h', '30m', '90s' back from now, an ISO date/time, or epoch seconds."""
+    if not text:
+        return default
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+    if text[-1] in units and text[:-1].replace(".", "", 1).isdigit():
+        return time.time() - float(text[:-1]) * units[text[-1]]
+    try:
+        return float(text)
+    except ValueError:
+        return dt.datetime.fromisoformat(text).timestamp()
+
+
+async def _with_db(cfg: config.Config, work) -> int:
+    from ..storage import Database
+    if not Path(cfg.db_path).exists():
+        print(f"no database at {cfg.db_path}", file=sys.stderr)
+        return 1
+    db = Database(cfg.db_path)
+    await db.open()
+    try:
+        return await work(db)
+    finally:
+        await db.close()
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from ..storage import export as ex
+    cfg = _config(args)
+    start, end = _when(args.since, 0.0), _when(args.until, time.time() + 1)
+
+    async def work(db) -> int:
+        out = await ex.export(db, args.format, args.table, args.device, start, end, path=args.output,
+                              utc=args.utc)
+        if args.output:
+            print(f"wrote {args.output}", file=sys.stderr)
+        else:
+            for chunk in out:
+                sys.stdout.write(chunk)
+        return 0
+
+    try:
+        return asyncio.run(_with_db(cfg, work))
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    except BrokenPipeError:  # the reader went away (| head): stop quietly
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+
+
+def cmd_db(args: argparse.Namespace) -> int:
+    cfg = _config(args)
+
+    async def work(db) -> int:
+        if args.action == "info":
+            st = await db.stats()
+            for k, v in st.items():
+                if k in ("first_sample", "last_sample", "first_hour", "last_hour") and v:
+                    v = dt.datetime.fromtimestamp(v).isoformat(timespec="seconds")
+                print(f"{k:14} {v}")
+        elif args.action == "backup":
+            if not args.target:
+                print("db backup needs a target file", file=sys.stderr)
+                return 2
+            await db.backup(args.target)
+            print(f"wrote {args.target}")
+        elif args.action == "prune":
+            days = args.days if args.days is not None else cfg.storage.retention_days
+            print(await db.prune(days, cfg.storage.event_retention_days))
+        elif args.action == "vacuum":
+            await db.vacuum()
+        elif args.action == "rollup":
+            from ..storage.rollup import rollup_all
+            print(f"rolled up {await rollup_all(db)} hour(s)")
+        return 0
+
+    return asyncio.run(_with_db(cfg, work))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="wattwatch", description="Local, read-only monitoring for WattSeek inverters.")
     p.add_argument("--version", action="version", version=f"wattwatch {__version__}")
@@ -168,6 +257,25 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("decode", help="decode a stick message (JSON)")
     d.add_argument("file", nargs="?")
     d.set_defaults(func=cmd_decode)
+
+    from ..storage.export import FORMATS, TABLES
+    e = sub.add_parser("export", help="export readings, events, daily energy or settings")
+    e.add_argument("-c", "--config")
+    e.add_argument("--format", default="csv", choices=FORMATS)
+    e.add_argument("--table", default="samples", choices=TABLES)
+    e.add_argument("--device")
+    e.add_argument("--since", help="7d, 12h, an ISO date/time or epoch seconds (default: everything)")
+    e.add_argument("--until", help="same forms (default: now)")
+    e.add_argument("--utc", action="store_true", help="times in UTC instead of local time")
+    e.add_argument("-o", "--output", help="file to write (default: stdout; required for sqlite)")
+    e.set_defaults(func=cmd_export)
+
+    b = sub.add_parser("db", help="database: info, backup FILE, prune [--days N], vacuum, rollup")
+    b.add_argument("action", choices=["info", "backup", "prune", "vacuum", "rollup"])
+    b.add_argument("target", nargs="?")
+    b.add_argument("-c", "--config")
+    b.add_argument("--days", type=float, help="prune: keep this many days of readings (default: the config's)")
+    b.set_defaults(func=cmd_db)
 
     args = p.parse_args(argv)
     return args.func(args)

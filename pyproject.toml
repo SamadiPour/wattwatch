@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "wattwatch"
 dynamic = ["version"]
-description = "Local, read-only monitoring for WattSeek (JSD Solar family) hybrid inverters through their built-in Wi-Fi stick: MQTT/Home Assistant, Prometheus, alerts, with the vendor cloud kept working, read-only or cut off."
+description = "Local, read-only monitoring for WattSeek (JSD Solar family) hybrid inverters through their built-in Wi-Fi stick: dashboard, SQLite history, energy, MQTT/Home Assistant, Prometheus, alerts, with the vendor cloud kept working, read-only or cut off."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

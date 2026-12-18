@@ -3,11 +3,15 @@
 **Local, read-only monitoring for WattSeek hybrid inverters.** Many hybrid inverters sold under various brands
 (the JSD Solar family, used with the WattSeek / MAXHUB Solar app) carry a built-in Wi-Fi stick that reports to
 the vendor cloud over MQTT every five minutes. wattwatch takes the cloud's place on your network: it reads the
-inverter every 30 seconds, feeds Home Assistant, MQTT and Prometheus, sends alerts, and passes the stick's
-traffic on to the vendor cloud unchanged, read-only, or not at all. wattwatch can never change a setting on
-your inverter.
+inverter every 30 seconds, keeps every reading in SQLite, shows it on a live dashboard with daily energy and
+power cuts, feeds Home Assistant, MQTT and Prometheus, sends alerts, and passes the stick's traffic on to the
+vendor cloud unchanged, read-only, or not at all. wattwatch can never change a setting on your inverter.
 
 A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does the same for JBD battery BMSs.
+
+![wattwatch dashboard: power flow, today's energy, live tiles and a week of history with power cuts shaded](docs/images/dashboard-dark.png)
+
+<sub>Screenshot from `scripts/dev_dashboard.py`: a simulated inverter with made-up data.</sub>
 
 ## Features
 
@@ -17,7 +21,12 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Readings** | Grid, load, output, battery and BMS, PV, energy counters, temperatures, state, charge stage, faults and alarms, settings (shown read-only) |
 | **Speed** | Every 30 s by default (the cloud gets one upload every 5 min) |
 | **Cloud relay** | `off` (local only, nothing reaches the vendor), `readonly` (the vendor app sees data; the cloud can only read), `mirror` (as without wattwatch); switchable at runtime |
-| **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, Prometheus `/metrics`, REST API |
+| **Storage** | SQLite (WAL, crash-safe), hourly summaries that outlive reading retention, the inverter's settings kept as a change history |
+| **Energy** | Per hour, day and month from the inverter's own counters (grid import, feed-in, output, PV), so it matches the vendor app; battery in and out; time without grid |
+| **Dashboard** | Live power flow, tiles, charts from 1 hour to a year with power cuts shaded, daily and monthly energy, events, settings and their history, the cloud relay switch, exports; light and dark; no cloud, no CDN |
+| **Events** | Grid lost and back (with the outage length), inverter state, charge stage, faults and alarms, settings changes, stick and cloud relay up and down; in plain words, with the inverter's state at that moment |
+| **Export** | CSV · JSON Lines · JSON · InfluxDB line protocol · SQLite copy |
+| **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, Prometheus `/metrics`, REST API + Server-Sent Events |
 | **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands → Telegram, ntfy, webhook |
 | **Safety** | Read-only by construction: no write code anywhere, a guard on every frame wattwatch sends, tested |
 | **Footprint** | Pure Python standard library; runs on a Raspberry Pi, a NAS or in Docker |
@@ -29,7 +38,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
  inverter ─ stick ───────────────► wattwatch ─────────────────────────────► WattSeek cloud ─► vendor app
           (Modbus)   DNS override  │  ▲ reads every 30 s (kept local)       (off: never; readonly: reads only)
                                    ▼
-                     MQTT / Home Assistant · Prometheus · REST · alerts
+            SQLite history · dashboard · MQTT / Home Assistant · Prometheus · REST · alerts
 ```
 
 The stick talks MQTT over TLS to `iot-broker-eur.ifpserver.com` but does not check the server's certificate.
@@ -49,8 +58,13 @@ wattwatch listen --cloud readonly      # the same, and the vendor app keeps work
 Then point the stick at this machine (AdGuard Home, dnsmasq or a router rule; see [docs/stick.md](docs/stick.md))
 and make it reconnect. Readings appear within a minute.
 
-To run it for good: `wattwatch config > wattwatch.toml`, edit, `wattwatch run`. Docker files are in
-[`deploy/docker/`](deploy/docker/).
+To run it for good: `wattwatch config > wattwatch.toml`, edit, `wattwatch run`; the dashboard is then on
+http://localhost:8080 (`[web] listen` opens it to your network). Docker files are in [`deploy/docker/`](deploy/docker/).
+
+```bash
+wattwatch export --since 7d -o week.csv          # or --table daily|events|settings, --format jsonl|json|influx
+wattwatch db info                                # size, readings, first and last; also backup, prune, vacuum
+```
 
 ## Home Assistant
 
@@ -69,6 +83,7 @@ Two ways, pick one:
 | [Configuration](docs/configuration.md) | Every setting |
 | [Home Assistant](docs/home-assistant.md) | Integration and MQTT discovery |
 | [MQTT and HTTP API](docs/api.md) | Topics, payloads, endpoints, metrics |
+| [Storage and exports](docs/storage.md) | The database, how energy is counted, retention, exports |
 | [Safety and privacy](docs/safety.md) | Why wattwatch cannot change your inverter; what stays private |
 | [Protocol](docs/protocol.md) | The stick's cloud protocol and the register map |
 | [Architecture](docs/architecture.md) | Layers and data flow |
@@ -90,7 +105,8 @@ wattwatch is not affiliated with WattSeek, CVTE, MAXHUB, JSD Solar or any invert
   [wattseek-ble](https://github.com/dimagord/wattseek-ble) (MIT): the stick's cloud protocol, Modbus framing,
   register map and status tables.
 - [SamadiPour/packwatch](https://github.com/SamadiPour/packwatch) (MIT): the standard-library MQTT code, the
-  embedded server and cloud relay design, and the read-only-by-construction approach.
+  embedded server and cloud relay design, the read-only-by-construction approach, and the storage, web server
+  and dashboard (layout, look, charts, dropdowns, events in plain words) that wattwatch's are ported from.
 
 ## License
 

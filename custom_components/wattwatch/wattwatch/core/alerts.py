@@ -104,12 +104,10 @@ class AlertEngine:
         self._since: dict[tuple[str, str], float] = {}
         self._alerted: set[tuple[str, str]] = set()
         self._last_dropped: dict[str, float] = {}
-        self._problems: dict[tuple[str, str], tuple[str, ...]] = {}
 
     def start(self) -> None:
         self.app.bus.subscribe("status", self._on_status)
         self.app.bus.subscribe("event", self._on_event)
-        self.app.bus.subscribe("reading", self._on_reading)
 
     def _wanted(self, kind: str) -> bool:
         return kind in self.cfg.on
@@ -149,33 +147,17 @@ class AlertEngine:
                                   "readings are fresh again")
 
     async def _on_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:
-        device, kind, message, _data = item
-        if kind == "guard" and self._wanted("guard"):
+        device, kind, message, data = item
+        if kind in ("fault", "alarm") and self._wanted(kind):
+            # From the change detector (core/events.py): once when faults or alarms appear or change, once when
+            # they clear, with the inverter's state at that moment.
+            state = describe_state(data.get("at") or {})
+            await self.notifier.send(f"wattwatch {device}", f"{message}\n{state}" if state else message,
+                                     kind=kind, active=data.get("active", []), at=data.get("at", {}))
+        elif kind == "guard" and self._wanted("guard"):
             await self.notifier.send(f"wattwatch {device}", f"read-only guard: {message}", kind=kind)
         elif kind == "cloud" and message.startswith("dropped") and self._wanted("cloud_dropped"):
             now = time.monotonic()
             if now - self._last_dropped.get(device, -DROPPED_EVERY) >= DROPPED_EVERY:
                 self._last_dropped[device] = now
                 await self.notifier.send(f"wattwatch {device}", message, kind="cloud_dropped")
-
-    async def _on_reading(self, item: tuple[str, dict[str, Any]]) -> None:
-        device, reading = item
-        for kind in ("fault", "alarm"):
-            if not self._wanted(kind) or f"{kind}s" not in reading:
-                continue
-            current = tuple(reading[f"{kind}s"])
-            key = (device, kind)
-            before = self._problems.get(key)
-            self._problems[key] = current
-            if current == (before or ()):
-                continue
-            if current:
-                title = f"Inverter {kind}: {', '.join(current)}"
-            elif before:
-                title = f"Inverter {kind}s cleared"
-            else:
-                continue
-            state = describe_state(reading)
-            self.app.bus.publish("event", (device, kind, title, {"active": list(current), "at": at(reading)}))
-            await self.notifier.send(f"wattwatch {device}", f"{title}\n{state}" if state else title,
-                                     kind=kind, active=list(current), at=at(reading))

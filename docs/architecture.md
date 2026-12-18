@@ -4,9 +4,10 @@ Small independent layers, each knowing only the one below it, so the same code r
 the tests and Home Assistant. The layout follows [packwatch](https://github.com/SamadiPour/packwatch).
 
 ```
- outputs     sinks/mqtt (HA discovery) · sinks/prometheus · web/server (REST) · core/alerts
-                                  ▲ bus: reading, status, event
- runtime     core/app (config → server, runners, sinks) · core/device (DeviceRunner: read plan, decode)
+ outputs     web (dashboard, REST, SSE, exports) · sinks/mqtt (HA discovery) · sinks/prometheus · core/alerts
+                                  ▲ bus: reading, status, event          ▲ SQLite (WAL)
+ runtime     core/app (config → server, runners, storage, sinks) · core/events (what changed, in words)
+             core/device (DeviceRunner: read plan, decode) · storage (readings, settings, events, hourly rollups)
                                   ▲ words {address: value}, source
  transports  server (StickServer/StickSession: TLS MQTT server for sticks)
              link (StickLink: forwarding rules, execute ids, housekeeping, guard)
@@ -26,6 +27,10 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
 | One lock for passthrough | The stick runs frames one at a time; wattwatch's and the cloud's requests take turns |
 | Local answers to startup requests | The stick sends nothing until registration, time sync and the firmware check are answered; local monitoring must not depend on the cloud |
 | Standard library only | Runs anywhere Python 3.11+ runs; the Home Assistant integration carries a copy of the library |
+| SQLite, not CSV | One crash-safe file with indexed range queries, bucketed history for any zoom, hourly summaries that outlive reading retention; CSV, JSON and line protocol are exports ([storage.md](storage.md)) |
+| Energy from the inverter's counters | Daily figures match the vendor app; only the battery, which has no counter, is integrated from power |
+| Settings stored on change | They change rarely; a change is an event (someone used the vendor app), not noise in every row |
+| Dashboard without a build step | Plain JavaScript and CSS served by the daemon, no CDN, no external request; the layout and look follow packwatch's |
 
 ## A reading
 
@@ -35,4 +40,7 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
 3. The stick answers with `thing.event.up.post` carrying that execute id; `on_uplink` resolves the request and
    does not forward it.
 4. The runner merges the words, decodes them with `registers.decode` and publishes a reading on the bus.
-5. The MQTT sink, the web API and the alerts pick it up.
+5. The change detector turns what changed (grid gone, state, faults, settings) into events; storage writes the
+   reading (batched every 2 s) and the events; MQTT, the live stream, Prometheus and the alerts pick them up.
+6. Every two minutes the last two hours are rolled up per local hour; the dashboard's long charts and the
+   daily energy read those.

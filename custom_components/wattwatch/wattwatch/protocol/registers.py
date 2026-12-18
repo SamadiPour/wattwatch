@@ -164,6 +164,13 @@ ENUM_SETTINGS: tuple[EnumSetting, ...] = (
     EnumSetting("ac_charging_current", "AC charging current (setting)", 0x4105, _AC_CURRENT),
 )
 
+# Readings split in two: values that change all the time (stored with every reading) and the inverter's
+# settings (stored only when they change, and an event when they do).
+SETTING_KEYS: tuple[str, ...] = (*(r.key for r in REGISTERS if r.state_class is None),
+                                 *(s.key for s in ENUM_SETTINGS))
+MEASUREMENT_KEYS: tuple[str, ...] = tuple(r.key for r in REGISTERS if r.state_class is not None)
+BY_KEY: dict[str, Reg] = {r.key: r for r in REGISTERS}
+
 # --- Read plan --------------------------------------------------------------------------------------
 # (span, member blocks). A span is read as one frame; if the inverter keeps rejecting it (a read that
 # crosses unmapped addresses), the poller falls back to the member blocks. Spans verified on hardware

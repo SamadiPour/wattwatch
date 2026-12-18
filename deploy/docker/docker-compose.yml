@@ -10,7 +10,7 @@ services:
     restart: always
     ports:
       - "8883:8883"            # the stick (TLS)
-      - "127.0.0.1:8080:8080"  # HTTP API, if [web] is enabled
+      - "127.0.0.1:8080:8080"  # dashboard and HTTP API ([web]); widen to "8080:8080" for your network
     volumes:
       - ./data:/data
     environment:

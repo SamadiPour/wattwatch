@@ -1,7 +1,7 @@
 # wattwatch configuration. Every setting is optional; the values shown are the defaults unless noted.
 # "${NAME}" in any string is replaced by the environment variable NAME.
 
-data_dir = "./data"          # state.json lives here (no credentials, ever)
+data_dir = "./data"          # state.json and wattwatch.db live here (no credentials, ever)
 log_level = "info"
 
 [server]                     # the built-in MQTT server the stick connects to
@@ -31,6 +31,13 @@ settle_seconds = 10
 # stick_id = "*"             # the stick's id, or "*" for any
 # name = "inverter"
 
+[storage]                    # history in SQLite (data_dir/wattwatch.db): charts, energy, events, exports
+enabled = true
+path = "wattwatch.db"        # relative to data_dir
+sample_interval = 0          # keep at most one reading per N seconds; 0 = every reading
+retention_days = 0           # delete readings older than this; 0 = never. Hourly summaries always stay
+event_retention_days = 0
+
 [mqtt]                       # publish readings, with Home Assistant discovery
 enabled = false
 host = "localhost"
@@ -45,10 +52,13 @@ discovery_prefix = "homeassistant"
 retain = true
 cloud_mode_control = false   # true adds a "Cloud relay mode" select in Home Assistant
 
-[web]                        # HTTP API: /api/v1/devices, /healthz, /metrics
-enabled = false
-listen = "127.0.0.1:8080"
-token = "${WATTWATCH_TOKEN}" # needed to change the cloud mode over the API; empty = not allowed
+[web]                        # dashboard, REST API, live stream, /metrics, /healthz (example: on, this machine only)
+enabled = true               # default when the section is missing: false
+listen = "127.0.0.1:8080"    # "0.0.0.0:8080" for the whole network
+token = "${WATTWATCH_TOKEN}" # changes (the cloud relay mode) need it; with no token only a loopback listener
+                             # accepts changes, and only from requests that did not come through a proxy
+auth = "changes"             # changes: token for changes only | all: for everything (reads too) | none
+cors = false
 
 [alerts]                     # any of these; each problem alerts when it starts and when it clears
 telegram_token = ""
