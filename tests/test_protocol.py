@@ -98,9 +98,11 @@ def test_bus_voltage_bms_block_and_status_words():
     assert (r["bms_comm_status"], r["bms_alarm_code"], r["bms_alarm2_code"], r["fan_status"]) == (0x2072, 16, 4, 3)
 
 
-def test_bus_and_bms_block_are_read_every_poll():
+def test_bus_and_bms_block_are_read_every_few_minutes():
     fast = [span for span, _ in registers.FAST]
-    assert (0x0150, 0x08) in fast and (0x0190, 0x13) in fast
+    medium = [span for span, _ in registers.MEDIUM]
+    assert len(fast) == 3  # the stick's load every poll stays what it was up to 0.3.3
+    assert (0x0150, 0x08) in medium and (0x0190, 0x13) in medium
     for key in ("bus_voltage", "bms_charge_current_limit", "bms_discharge_current_limit", "bms_charge_voltage_limit",
                 "bms_alarm2_code", "bms_fault2_code", "bms_link_state", "bms_remaining_capacity"):
         addr = registers.BY_KEY[key].address

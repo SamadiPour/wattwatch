@@ -303,13 +303,16 @@ FAST: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     # 0x11, not wattseek-wifi's 0x10: output_energy_total is 32-bit at 0x0227-0x0228.
     ((0x0218, 0x11), ((0x0218, 0x0F), (0x0227, 0x02))),
     ((0x0260, 0x0F), ((0x0260, 0x0F),)),
-    # DC bus voltage. Every poll: it shows a failing bus before fault 3 stops the output.
-    ((0x0150, 0x08), ((0x0150, 0x08),)),
-    # The BMS block: limits, charge voltage request, SOC, SOH, temperature, alarm and fault words. Every poll:
-    # the discharge limit dropping to 0 is how a BMS stops the output, and it can come and go within minutes.
-    ((0x0190, 0x13), ((0x0190, 0x10), (0x01A0, 0x03))),
 )
+# Every poll asks the stick for these three reads only, as up to 0.3.3. Reading the DC bus and the BMS block
+# every poll as well (0.4.0-0.4.2) coincided with the stick freezing and rebooting itself about 25 minutes after
+# each power-on, twice in a row (2026-12-18), where it had run for hours with the lighter poll; they are read
+# every few minutes instead.
 MEDIUM: tuple[tuple[Span, tuple[Span, ...]], ...] = (
+    # DC bus voltage: it shows a failing bus before fault 3 stops the output.
+    ((0x0150, 0x08), ((0x0150, 0x08),)),
+    # The BMS block: limits, charge voltage request, SOC, SOH, temperature, alarm and fault words.
+    ((0x0190, 0x13), ((0x0190, 0x10), (0x01A0, 0x03))),
     ((0x01B7, 0x10), ((0x01B7, 0x10),)),
     ((0x0320, 0x02), ((0x0320, 0x02),)),
     ((0x0330, 0x06), ((0x0330, 0x06),)),

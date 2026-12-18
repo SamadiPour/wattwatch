@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- The DC bus voltage and the BMS block are read every 5 minutes again (the medium tier), not every poll, so the
+  stick gets the same three reads every 30 s it got up to 0.3.3. With them in every poll (0.4.0-0.4.2) the stick
+  froze and rebooted itself about 25 minutes after each power-on, twice in a row, and stayed off the network
+  until the inverter was switched off and on; with the lighter poll it had run for hours. The edge is unchanged.
+
 ## 0.4.2
 
 - **The edge changed** (move its pin; restarting it drops the stick once): when the stick's connection ends,
