@@ -2,7 +2,8 @@
 
 Readings come from three sources, all decoded the same way: `poll` (wattwatch's own reads, every
 `poll.interval` seconds), `upload` (the stick's periodic upload to the cloud) and `cloud` (answers to
-the cloud's own requests, e.g. the app's Refresh).
+the cloud's own requests, e.g. the app's Refresh). Uploads the stick replays after a disconnect become
+history readings (`replay`, at the time they were taken) and never touch the current state.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ class DeviceRunner:
     def __init__(self, app: App, link: StickLink, device_id: str, poll: Poll) -> None:
         self.app, self.link, self.id, self.poll = app, link, device_id, poll
         self.words: dict[int, int] = {}
+        self.word_meta: dict[int, tuple[float, str]] = {}  # address -> (when, source) of its latest value
         self.reading: dict[str, Any] | None = None
         self.last_reading: float | None = None  # wall clock
         self.polls_ok = 0
@@ -38,6 +40,7 @@ class DeviceRunner:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         link.on_words = self.on_words
+        link.on_history = self.on_history
         link.on_attach = self._on_attach
 
     def start(self) -> None:
@@ -59,7 +62,14 @@ class DeviceRunner:
 
     def on_words(self, words: dict[int, int], source: str) -> None:
         self.words.update(words)
+        now = time.time()
+        self.word_meta.update(dict.fromkeys(words, (now, source)))
         self._emit(source)
+
+    def on_history(self, words: dict[int, int], taken: float) -> None:
+        """A replayed upload: a reading of its own, at the time it was taken; the current state stays."""
+        reading: dict[str, Any] = {"ts": round(taken, 1), "source": "replay", **registers.decode(words)}
+        self.app.bus.publish("backfill", (self.id, reading))
 
     def _emit(self, source: str) -> None:
         reading: dict[str, Any] = {"ts": round(time.time(), 1), "source": source, **registers.decode(self.words)}
@@ -142,5 +152,7 @@ class DeviceRunner:
             return False
         self.polls_ok += 1
         self.words.update(words)
+        now = time.time()
+        self.word_meta.update(dict.fromkeys(words, (now, "poll")))
         self._emit("poll")
         return True

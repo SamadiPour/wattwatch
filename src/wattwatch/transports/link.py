@@ -15,6 +15,9 @@ What goes where:
   else is dropped and reported. In `mirror` mode everything from the cloud passes unchanged.
 - Housekeeping (register, time sync, firmware check) the cloud does not answer within a few seconds, or
   at all in `off` mode, is answered locally, so local readings never depend on the cloud.
+- After a disconnect the stick replays the periodic uploads it buffered, each with its original
+  `localDateTime`. They go to the cloud as before, but locally they are history (`on_history`, at the time
+  they were taken), never the current reading. The stick's clock is learned from its live messages.
 
 One request at a time: wattwatch's reads and the cloud's passthrough requests share one lock.
 """
@@ -53,6 +56,7 @@ CLOUD_WAIT = 15.0  # a stick that connects before the cloud relay is up waits th
 REQUEST_TIMEOUT = 15.0
 OURS_TTL = 900.0  # remember our execute ids this long, so late answers never leak to the cloud
 ONLINE_WINDOW = 900.0  # the stick counts as online while it spoke to us this recently
+REPLAY_AGE = 120.0  # a periodic upload taken longer ago than this is a replay, not the current state
 
 
 class StickLink:
@@ -69,6 +73,10 @@ class StickLink:
         self.upstream: Publish | None = None
         self.upstream_ready: Callable[[], bool] = lambda: False
         self.on_words: Callable[[dict[int, int], str], None] | None = None  # (words, source)
+        self.on_history: Callable[[dict[int, int], float], None] | None = None  # (words, epoch taken at)
+        # (direction "stick" | "cloud" | "local", topic suffix, payload, kind): every message, for raw storage
+        self.on_traffic: Callable[[str, str, bytes, str], None] | None = None
+        self.clock_offset: float | None = None  # wattwatch's clock minus the stick's, from its live messages
         self.on_event: Callable[[str, str, dict[str, Any]], None] | None = None  # (kind, message, data)
         self.on_cloud_mode: Callable[[CloudMode], None] | None = None
         self.on_inverter_id: Callable[[str], None] | None = None
@@ -76,7 +84,7 @@ class StickLink:
         self.attached_at: float | None = None
         self.last_seen: float | None = None
         self.stats = {"to_cloud": 0, "from_cloud": 0, "dropped": 0, "kept_local": 0, "buffered": 0,
-                      "local_replies": 0, "requests": 0, "request_errors": 0}
+                      "local_replies": 0, "requests": 0, "request_errors": 0, "replayed": 0}
         self._now = now
         self._lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[list[dict[str, Any]]]] = {}
@@ -131,6 +139,26 @@ class StickLink:
             with contextlib.suppress(Exception):
                 self.on_event(kind, message, data)
 
+    def _traffic(self, direction: str, suffix: str, payload: bytes, kind: str) -> None:
+        if self.on_traffic:
+            with contextlib.suppress(Exception):
+                self.on_traffic(direction, suffix, payload, kind)
+
+    @staticmethod
+    def stick_time(text: Any) -> float | None:
+        """The stick's `localDateTime` (local time, no zone) as epoch seconds on wattwatch's clock zone."""
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(str(text)).replace(tzinfo=None).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def _learn_clock(self, text: Any) -> None:
+        t = self.stick_time(text)
+        if t is not None:
+            self.clock_offset = time.time() - t
+
     def _background(self, coro: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coro)
         self._jobs.add(task)
@@ -147,7 +175,11 @@ class StickLink:
             raise
         if not self.publish:
             raise LinkError("stick not connected")
-        await self.publish(suffix, stick.dumps(message))
+        payload = stick.dumps(message)
+        params = message.get("params") or {}
+        self._traffic("local", suffix, payload,
+                      "own" if str(params.get("executeId")) in self._ours else f"reply:{params.get('funcKey')}")
+        await self.publish(suffix, payload)
 
     async def _answer_locally(self, func: str, trace_id: str | None, params: dict[str, Any]) -> None:
         if func == stick.FUNC_REGISTER and not self.inverter_id:  # only reached in off mode
@@ -211,13 +243,26 @@ class StickLink:
 
     # ----- from the stick -----
 
-    def _emit_words(self, content: list[dict[str, Any]], source: str) -> None:
+    @staticmethod
+    def _words(content: list[dict[str, Any]]) -> dict[int, int]:
         words: dict[int, int] = {}
         for item in content if isinstance(content, list) else []:
             if isinstance(item, dict):
                 words.update(modbus.words_from_exchange(str(item.get("cmd", "")), item.get("data")))
+        return words
+
+    def _emit_words(self, content: list[dict[str, Any]], source: str) -> None:
+        words = self._words(content)
         if words and self.on_words:
             self.on_words(words, source)
+
+    def upload_age(self, params: dict[str, Any]) -> float | None:
+        """How long ago a periodic upload was taken, by the stick's clock corrected with what its live
+        messages showed (None: the upload carries no time)."""
+        t = self.stick_time(params.get("localDateTime"))
+        if t is None:
+            return None
+        return time.time() - (t + (self.clock_offset or 0.0))
 
     async def _forward_up(self, suffix: str, payload: bytes, *, bufferable: bool = False) -> None:
         if self.cloud_mode == CloudMode.OFF:
@@ -255,27 +300,42 @@ class StickLink:
         method = message.get("method")
         params = message.get("params") or {}
         if method == stick.METHOD_STICK_UP:
+            self._traffic("stick", suffix, payload, f"stick:{params.get('funcKey')}")
             await self._on_stick_up(suffix, payload, message, params)
             return
         if method == stick.METHOD_UP:
             content = params.get("content") or []
             execute_id = params.get("executeId")
             if execute_id is not None and str(execute_id) in self._ours:
+                self._learn_clock(params.get("localDateTime"))  # answered just now: the stick's clock
+                self._traffic("stick", suffix, payload, "own")
                 fut = self._pending.get(str(execute_id))
                 if fut and not fut.done():
                     fut.set_result(content)
                 self.stats["kept_local"] += 1
                 return  # our own read: never forwarded
             if execute_id is not None:
+                self._learn_clock(params.get("localDateTime"))
+                self._traffic("stick", suffix, payload, "answer")
                 fut = self._cloud_pending.get(str(execute_id))
                 if fut and not fut.done():
                     fut.set_result(content)
                 await self._forward_up(suffix, payload)
                 self._emit_words(content, "cloud")
                 return
+            age = self.upload_age(params)
+            replay = age is not None and age > REPLAY_AGE
+            self._traffic("stick", suffix, payload, "replay" if replay else "upload")
             await self._forward_up(suffix, payload, bufferable=True)
-            self._emit_words(content, "upload")
+            if replay:
+                self.stats["replayed"] += 1
+                words = self._words(content)
+                if words and self.on_history:
+                    self.on_history(words, time.time() - (age or 0.0))
+            else:
+                self._emit_words(content, "upload")
             return
+        self._traffic("stick", suffix, payload, f"other:{method}")
         await self._forward_up(suffix, payload)
 
     async def _on_stick_up(self, suffix: str, payload: bytes, message: dict[str, Any],
@@ -340,6 +400,7 @@ class StickLink:
         message = stick.parse(payload)
         method = message.get("method") if message else None
         params = (message or {}).get("params") or {}
+        self._traffic("cloud", suffix, payload, str(params.get("funcKey") or method))
         if self.cloud_mode == CloudMode.READONLY:
             allowed, why = safety.cloud_readonly_verdict(message)
             if not allowed:

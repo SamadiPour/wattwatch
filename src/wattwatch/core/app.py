@@ -56,6 +56,7 @@ class App:
         self._last_stored: dict[str, float] = {}
         self._last_settings: dict[str, dict[str, Any]] = {}
         self._known_sn: dict[str, str] = {}
+        self._rollup_from: dict[str, float] = {}  # device -> oldest reading a replay added
 
     # ----- devices -----
 
@@ -73,6 +74,11 @@ class App:
         link = StickLink(stick_id, device_id, CloudMode(mode), inverter_id=saved.get("inverter_id"),
                          upload_buffer=self.cfg.cloud.buffer_uploads)
         link.on_inverter_id = lambda i: self.state.update(stick_id, inverter_id=i)
+        s = self.cfg.storage
+        if self.db and s.raw_retention_days > 0:
+            link.on_traffic = lambda direction, topic, payload, kind: (
+                (kind != "own" or s.raw_own)
+                and self.db.add_raw(device_id, time.time(), direction, kind, topic, payload))
         link.on_event = lambda kind, msg, data: self.bus.publish(
             "event", (device_id, kind, msg, {"severity": default_severity(kind, msg), **data}))
         runner = DeviceRunner(self, link, device_id, self.cfg.poll)
@@ -119,6 +125,7 @@ class App:
             "last_source": (runner.reading or {}).get("source"),
             "polls_ok": runner.polls_ok, "polls_failed": runner.polls_failed,
             "stick_signal": st.get("signalStrength"), "stick_upload_minutes": st.get("dataUploadCycle"),
+            "stick_clock_offset": None if link.clock_offset is None else round(link.clock_offset, 1),
             **{k: v for k, v in link.stats.items()},
         }
 
@@ -162,7 +169,7 @@ class App:
                      "slow_every": self.cfg.poll.slow_every},
             "storage": {"enabled": bool(self.db), "file": os.path.basename(self.cfg.db_path) if self.db else None,
                         "sample_interval": s.sample_interval, "retention_days": s.retention_days,
-                        "event_retention_days": s.event_retention_days},
+                        "event_retention_days": s.event_retention_days, "raw_retention_days": s.raw_retention_days},
             "sinks": {type(x).__name__.removesuffix("Sink").lower(): x.describe() for x in self.sinks},
             "alerts": {"telegram": bool(a.telegram_token and a.telegram_chat), "webhook": bool(a.webhook),
                        "ntfy": bool(a.ntfy), "on": list(a.on), "stick_offline_minutes": a.stick_offline_minutes,
@@ -205,6 +212,12 @@ class App:
             self._last_settings[device] = settings
             self._spawn(self.db.add_config(device, "settings", settings, ts))
 
+    def _store_backfill(self, item: tuple[str, dict[str, Any]]) -> None:
+        """A reading the stick took while it could not report (replayed after a disconnect)."""
+        device, reading = item
+        self.db.add_sample(device, reading)
+        self._rollup_from[device] = min(self._rollup_from.get(device, reading["ts"]), reading["ts"])
+
     def _store_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:
         device, kind, message, data = item
         data = dict(data)
@@ -234,11 +247,13 @@ class App:
             await asyncio.sleep(ROLLUP_EVERY)
             try:
                 for device in list(self.runners):
-                    await rollup(self.db, device)
+                    since = self._rollup_from.pop(device, None)
+                    await rollup(self.db, device, min(since, time.time() - 7200) if since else None)
                 s = self.cfg.storage
-                if time.time() - last_prune > PRUNE_EVERY and (s.retention_days or s.event_retention_days):
+                if time.time() - last_prune > PRUNE_EVERY and (s.retention_days or s.event_retention_days
+                                                               or s.raw_retention_days):
                     last_prune = time.time()
-                    pruned = await self.db.prune(s.retention_days, s.event_retention_days)
+                    pruned = await self.db.prune(s.retention_days, s.event_retention_days, s.raw_retention_days)
                     if any(pruned.values()):
                         log.info("pruned %s", pruned)
             except Exception:
@@ -258,6 +273,7 @@ class App:
             self.stored = {d["id"]: d for d in await self.db.devices()}
             self.bus.subscribe("reading", self._record)
             self.bus.subscribe("event", self._store_event)
+            self.bus.subscribe("backfill", self._store_backfill)
             self.bus.subscribe("status", self._store_status)
             await self.db.add_event(APP_DEVICE, time.time(), "app", "info", f"wattwatch {__version__} started")
             self._tasks.append(asyncio.create_task(self._maintenance(), name="storage"))

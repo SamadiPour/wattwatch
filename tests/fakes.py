@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import json
 import ssl
 import subprocess
@@ -79,11 +80,13 @@ class FakeStick:
         await self.up({"method": stick.METHOD_STICK_UP, "params": {"funcKey": func, "data": data or {}},
                        "traceId": trace, "deviceId": STICK_ID, "version": "1.0.0"})
 
-    async def upload(self, reads: list[tuple[int, int]]) -> None:
+    async def upload(self, reads: list[tuple[int, int]], taken: dt.datetime | None = None) -> None:
+        """A periodic upload; `taken` makes it a replayed one (the stick sends its local time, no zone)."""
         frames = [modbus.build_read(s, c) for s, c in reads]
         content = [{"cmd": f.hex().upper(), "data": self.bank.answer(f).hex()} for f in frames]
-        await self.up({"method": stick.METHOD_UP, "params": {"mainDeviceId": "x", "content": content},
-                       "deviceId": STICK_ID})
+        when = (taken or dt.datetime.now()).isoformat(timespec="seconds")
+        await self.up({"method": stick.METHOD_UP, "params": {"mainDeviceId": "x", "localDateTime": when,
+                                                             "content": content}, "deviceId": STICK_ID})
 
     def _on_message(self, topic: str, payload: bytes) -> None:
         # The client runs handlers inside its read loop: answering (a QoS 1 publish that waits for PUBACK)
@@ -99,7 +102,8 @@ class FakeStick:
             params = message["params"]
             content = [{"cmd": c, "data": self.bank.answer(bytes.fromhex(c)).hex()} for c in params["cmds"]]
             await self.up({"method": stick.METHOD_UP,
-                           "params": {"mainDeviceId": "x", "content": content, "executeId": params["executeId"]},
+                           "params": {"mainDeviceId": "x", "content": content, "executeId": params["executeId"],
+                                      "localDateTime": dt.datetime.now().isoformat(timespec="seconds")},
                            "traceId": message.get("traceId"), "deviceId": STICK_ID})
 
     def methods(self, method: str) -> list[dict]:

@@ -152,6 +152,28 @@ def register(r: Router, app: App) -> None:
         app.set_cloud_mode(d, mode)
         return json_response(app.device_view(d))
 
+    async def raw(req: Request) -> Response:
+        """Every register word seen (with where and when it came from, and the reading key it feeds) and the
+        stored raw messages. For mapping registers and for debugging the stick."""
+        d = device_id(req)
+        runner = app.runners.get(d)
+        words = []
+        if runner:
+            keys, now_ = registers.address_keys(), time.time()
+            for a in sorted(runner.words):
+                v = runner.words[a]
+                when, source = runner.word_meta.get(a, (None, None))
+                words.append({"address": f"0x{a:04X}", "value": v, "hex": f"{v:04X}",
+                              "signed": v - 0x10000 if v >= 0x8000 else v, "key": keys.get(a), "source": source,
+                              "age": None if when is None else round(now_ - when, 1)})
+        frames: list[dict[str, Any]] = []
+        limit = max(0, min(req.arg("frames", 50, int), 5000))
+        if app.db is not None and limit:
+            kinds = [k for k in req.arg("kinds", "").split(",") if k]
+            frames = await app.db.raw(d, req.arg("from", 0, float), req.arg("to", None, float), limit, kinds,
+                                      req.arg("direction"))
+        return json_response({"device": d, "words": words, "frames": frames})
+
     async def stats(req: Request) -> Response:
         st = await db().stats()
         st["path"] = st["path"].rsplit("/", 1)[-1]  # file name only
@@ -245,4 +267,5 @@ def register(r: Router, app: App) -> None:
     r.add("GET", "/api/v1/devices/{id}/daily", daily)
     r.add("GET", "/api/v1/devices/{id}/config", config)
     r.add("GET", "/api/v1/devices/{id}/cloud", cloud_get)
+    r.add("GET", "/api/v1/devices/{id}/raw", raw)
     r.add("PUT", "/api/v1/devices/{id}/cloud", cloud_put, change=True)

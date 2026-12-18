@@ -83,6 +83,7 @@ class Database:
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         self._pending: list[tuple] = []
+        self._pending_raw: list[tuple] = []
         self._flush_task: asyncio.Task | None = None
         self.flush_seconds = 2.0
 
@@ -158,18 +159,26 @@ class Database:
     def add_sample(self, device_id: str, reading: dict[str, Any]) -> None:
         self._pending.append(reading_row(device_id, reading))
 
-    def _flush_sync(self, rows: list[tuple]) -> None:
+    def add_raw(self, device_id: str, ts: float, direction: str, kind: str, topic: str, data: bytes) -> None:
+        self._pending_raw.append((device_id, ts, direction, kind, topic, data))
+
+    def _flush_sync(self, rows: list[tuple], raw: list[tuple]) -> None:
         cols = ",".join(SAMPLE_COLUMNS)
         marks = ",".join("?" * len(SAMPLE_COLUMNS))
         with self._lock:
-            self.conn.executemany(f"INSERT INTO samples ({cols}) VALUES ({marks})", rows)
+            if rows:
+                self.conn.executemany(f"INSERT INTO samples ({cols}) VALUES ({marks})", rows)
+            if raw:
+                self.conn.executemany("INSERT INTO raw_frames (device_id, ts, direction, kind, topic, data) "
+                                      "VALUES (?,?,?,?,?,?)", raw)
             self.conn.commit()
 
     async def flush(self) -> None:
-        if not self._pending or self._conn is None:
+        if (not self._pending and not self._pending_raw) or self._conn is None:
             return
         rows, self._pending = self._pending, []
-        await asyncio.to_thread(self._flush_sync, rows)
+        raw, self._pending_raw = self._pending_raw, []
+        await asyncio.to_thread(self._flush_sync, rows, raw)
 
     async def _flusher(self) -> None:
         while True:
@@ -321,11 +330,31 @@ class Database:
             FROM rollup_hourly WHERE device_id=? AND hour>=? GROUP BY day ORDER BY day""",
                                 (device_id, since))
 
+    async def raw(self, device_id: str, start: float = 0, end: float | None = None, limit: int = 500,
+                  kinds: Sequence[str] = (), direction: str | None = None) -> list[dict[str, Any]]:
+        """Stored raw messages, newest first; JSON payloads parsed, anything else as hex."""
+        where, params = ["device_id=?", "ts>=?", "ts<=?"], [device_id, start, end or time.time() + 1]
+        if kinds:
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            params.extend(kinds)
+        if direction:
+            where.append("direction=?")
+            params.append(direction)
+        rows = await self.query(f"SELECT ts, direction, kind, topic, data FROM raw_frames WHERE {' AND '.join(where)} "
+                                "ORDER BY ts DESC, id DESC LIMIT ?", (*params, limit))
+        for r in rows:
+            data = bytes(r.pop("data"))
+            try:
+                r["message"] = json.loads(data)
+            except ValueError:
+                r["hex"] = data.hex()
+        return rows
+
     async def stats(self) -> dict[str, Any]:
         def work() -> dict[str, Any]:
             out: dict[str, Any] = {"path": self.path}
             with self._lock:
-                for t in ("devices", "samples", "events", "config_history", "rollup_hourly"):
+                for t in ("devices", "samples", "events", "config_history", "rollup_hourly", "raw_frames"):
                     out[t] = self.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                 r = self.conn.execute("SELECT MIN(ts), MAX(ts) FROM samples").fetchone()
                 out["first_sample"], out["last_sample"] = r[0], r[1]
@@ -341,13 +370,13 @@ class Database:
 
     # ----- maintenance -----
 
-    async def prune(self, samples_days: float = 0, events_days: float = 0) -> dict[str, int]:
+    async def prune(self, samples_days: float = 0, events_days: float = 0, raw_days: float = 0) -> dict[str, int]:
         now = time.time()
 
         def work() -> dict[str, int]:
             out = {}
             with self._lock:
-                for table, days in (("samples", samples_days), ("events", events_days)):
+                for table, days in (("samples", samples_days), ("events", events_days), ("raw_frames", raw_days)):
                     if days > 0:
                         cur = self.conn.execute(f"DELETE FROM {table} WHERE ts < ?",
                                                 (now - days * 86400,))

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
+import time
 import urllib.request
 
 import pytest
@@ -315,6 +316,36 @@ async def test_no_invented_inverter_id_in_cloud_modes(tmp_path, certs, monkeypat
         funcs = [m["params"]["funcKey"] for m in dev.methods(stick.METHOD_STICK_DOWN)]
         assert funcs == [stick.REPLY_TIME_SYNC]
         assert "inverter_id" not in app.state.stick(STICK_ID)
+    finally:
+        await dev.close()
+        await app.stop()
+
+
+async def test_replayed_uploads_become_history_not_the_current_state(tmp_path, certs):
+    """After a disconnect the stick replays buffered uploads with their own time: they are stored where they
+    belong in history and never overwrite the current reading."""
+    import datetime as dt
+
+    app, readings = await start(make_cfg(tmp_path, certs, "off", 1))
+    bank = RegisterBank(BANK)
+    dev = FakeStick(app.server.port, bank)
+    await dev.start()
+    try:
+        await wait_for(lambda: readings and app.links[STICK_ID].clock_offset is not None)
+        runner = app.runners["inverter"]
+        bank.words[0x0050] = 2000  # what the inverter showed an hour ago: 200.0 V
+        await dev.upload([(0x0050, 0x0E)], taken=dt.datetime.now() - dt.timedelta(hours=1))
+        await wait_for(lambda: app.links[STICK_ID].stats["replayed"] == 1)
+        assert runner.reading["grid_voltage"] == 231.5  # the current state is untouched
+        await app.db.flush()
+        rows = await app.db.query("SELECT ts, source, grid_voltage FROM samples WHERE source='replay'")
+        assert len(rows) == 1 and rows[0]["grid_voltage"] == 200.0
+        assert abs(rows[0]["ts"] - (time.time() - 3600)) < 30
+        frames = await app.db.raw("inverter", kinds=["replay"])
+        assert frames and frames[0]["message"]["method"] == stick.METHOD_UP
+        bank.words[0x0050] = 2330
+        await dev.upload([(0x0050, 0x0E)])  # a live one
+        await wait_for(lambda: runner.reading["grid_voltage"] == 233.0 and runner.reading["source"] == "upload")
     finally:
         await dev.close()
         await app.stop()

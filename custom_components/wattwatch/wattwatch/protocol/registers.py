@@ -171,6 +171,19 @@ SETTING_KEYS: tuple[str, ...] = (*(r.key for r in REGISTERS if r.state_class is 
 MEASUREMENT_KEYS: tuple[str, ...] = tuple(r.key for r in REGISTERS if r.state_class is not None)
 BY_KEY: dict[str, Reg] = {r.key: r for r in REGISTERS}
 
+
+def address_keys() -> dict[int, str]:
+    """Which reading key each register address feeds (for raw views)."""
+    out: dict[int, str] = {}
+    for r in REGISTERS:
+        out[r.address] = r.key
+        if r.words == 2:
+            out[r.address + 1] = f"{r.key} (low word)"
+    out.update({STATE_ADDR: "inverter_state", CHARGE_STAGE_ADDR: "charge_stage", FAULT1_ADDR: "faults (1)",
+                FAULT2_ADDR: "faults (2)", ALARM1_ADDR: "alarms (1)", ALARM2_ADDR: "alarms (2)"})
+    out.update({s.address: s.key for s in ENUM_SETTINGS})
+    return out
+
 # --- Read plan --------------------------------------------------------------------------------------
 # (span, member blocks). A span is read as one frame; if the inverter keeps rejecting it (a read that
 # crosses unmapped addresses), the poller falls back to the member blocks. Spans verified on hardware

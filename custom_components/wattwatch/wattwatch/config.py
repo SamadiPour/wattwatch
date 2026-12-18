@@ -88,6 +88,8 @@ class Storage:
     sample_interval: float = 0.0  # keep at most one reading per N seconds (0 = every reading)
     retention_days: float = 0.0  # delete readings older than this (0 = never); hourly rollups always stay
     event_retention_days: float = 0.0
+    raw_retention_days: float = 3.0  # the stick's and the cloud's raw messages, for debugging (0 = not stored)
+    raw_own: bool = False  # also store wattwatch's own reads and their answers (about 5 MB a day)
 
 
 @dataclass(slots=True)

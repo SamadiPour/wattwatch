@@ -95,6 +95,19 @@ MIGRATIONS: list[str] = [
         ts REAL NOT NULL
     );
     """,
+    # 2: raw messages between the stick, wattwatch and the cloud (debugging; short retention)
+    """
+    CREATE TABLE raw_frames (
+        id INTEGER PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        ts REAL NOT NULL,
+        direction TEXT NOT NULL,  -- stick (from the stick) | cloud (from the cloud) | local (wattwatch to the stick)
+        kind TEXT,                -- upload, replay, answer, own, stick:<funcKey>, reply:<funcKey>, <cloud method>
+        topic TEXT,               -- the topic after the stick's prefix
+        data BLOB NOT NULL
+    );
+    CREATE INDEX raw_device_ts ON raw_frames (device_id, ts);
+    """,
 ]
 
 BASE_COLUMNS = ("device_id", "ts", "source", "inverter_state", "charge_stage", "faults", "alarms", "fault_code",

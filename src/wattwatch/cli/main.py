@@ -213,7 +213,7 @@ def cmd_db(args: argparse.Namespace) -> int:
             print(f"wrote {args.target}")
         elif args.action == "prune":
             days = args.days if args.days is not None else cfg.storage.retention_days
-            print(await db.prune(days, cfg.storage.event_retention_days))
+            print(await db.prune(days, cfg.storage.event_retention_days, cfg.storage.raw_retention_days))
         elif args.action == "vacuum":
             await db.vacuum()
         elif args.action == "rollup":
