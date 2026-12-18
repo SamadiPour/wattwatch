@@ -19,7 +19,7 @@ class StateStore:
         self.data: dict[str, Any] = {"sticks": {}}
         with contextlib.suppress(FileNotFoundError):
             try:
-                self.data = json.loads(self.path.read_text())
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
                 self.data.setdefault("sticks", {})
             except ValueError:
                 log.warning("%s is not valid JSON; starting fresh", self.path)
@@ -40,7 +40,7 @@ class StateStore:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True))
+            tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError as e:
             log.warning("cannot save %s: %s", self.path, e)

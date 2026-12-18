@@ -1,0 +1,3 @@
+# Home Assistant test environment (CI job "home-assistant"; docs/development.md).
+# pytest-homeassistant-custom-component pins Home Assistant itself (0.13.316 = Home Assistant 2026.2.3).
+pytest-homeassistant-custom-component==0.13.316

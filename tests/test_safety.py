@@ -75,7 +75,7 @@ def test_no_write_builder_anywhere():
     bytes([...]) call that puts function code 0x06/0x10 right after a slave address."""
     offenders = []
     for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "write" in node.name.lower() \
                     and "build" in node.name.lower():

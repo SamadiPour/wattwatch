@@ -23,7 +23,7 @@ Its tests need Home Assistant, so they run in their own virtualenv (Python 3.13+
 
 ```bash
 uv venv --python 3.13 .venv-ha
-uv pip install --python .venv-ha/bin/python -e . pytest-homeassistant-custom-component
+uv pip install --python .venv-ha/bin/python -e . -r tests/ha/requirements.txt
 .venv-ha/bin/python -m pytest -o addopts="" tests/ha -q
 ```
 

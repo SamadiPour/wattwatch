@@ -118,12 +118,12 @@ def cmd_cert(args: argparse.Namespace) -> int:
 
 
 def cmd_config(_args: argparse.Namespace) -> int:
-    print(resources.files("wattwatch.cli").joinpath("example.toml").read_text(), end="")
+    print(resources.files("wattwatch.cli").joinpath("example.toml").read_text(encoding="utf-8"), end="")
     return 0
 
 
 def cmd_decode(args: argparse.Namespace) -> int:
-    text = Path(args.file).read_text() if args.file else sys.stdin.read()
+    text = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
     message = stick.parse(text.encode())
     if message is None:
         print("not a JSON object", file=sys.stderr)

@@ -8,7 +8,7 @@ from wattwatch.transports.server import peer_allowed
 
 
 def test_example_config_parses():
-    raw = tomllib.loads(resources.files("wattwatch.cli").joinpath("example.toml").read_text())
+    raw = tomllib.loads(resources.files("wattwatch.cli").joinpath("example.toml").read_text(encoding="utf-8"))
     cfg = config.from_dict(raw)
     assert cfg.cloud.mode == "off" and cfg.server.listen == "0.0.0.0:8883"
 
