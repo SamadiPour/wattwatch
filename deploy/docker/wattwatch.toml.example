@@ -1,0 +1,29 @@
+# wattwatch.toml for the Docker image (mounted at /data). See `wattwatch config` for every setting.
+data_dir = "/data"
+
+[server]
+listen = "0.0.0.0:8883"
+certfile = "/data/tls/stick.crt"   # created on first start
+keyfile = "/data/tls/stick.key"
+# allow_from = ["192.168.1.50"]    # the stick's address
+
+[cloud]
+mode = "readonly"                  # off | readonly | mirror
+
+[poll]
+interval = 30
+
+[[devices]]
+stick_id = "*"
+name = "inverter"
+
+[mqtt]
+enabled = true
+host = "192.168.1.10"
+username = "wattwatch"
+password = "${WATTWATCH_MQTT_PASSWORD}"
+
+[web]
+enabled = true
+listen = "0.0.0.0:8080"
+token = "${WATTWATCH_TOKEN}"

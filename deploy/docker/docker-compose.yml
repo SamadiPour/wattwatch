@@ -1,0 +1,19 @@
+# wattwatch in Docker. Put wattwatch.toml (start from wattwatch.toml.example) in ./data.
+# The stick must reach port 8883 of this host: see docs/stick.md for the DNS override.
+services:
+  wattwatch:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: wattwatch:local
+    container_name: wattwatch
+    restart: always
+    ports:
+      - "8883:8883"            # the stick (TLS)
+      - "127.0.0.1:8080:8080"  # HTTP API, if [web] is enabled
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Berlin       # your local time zone: the stick's clock is set from it when the cloud is off
+      - WATTWATCH_MQTT_PASSWORD
+      - WATTWATCH_TOKEN

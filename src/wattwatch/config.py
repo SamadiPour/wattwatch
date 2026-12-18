@@ -1,0 +1,159 @@
+"""Configuration: one TOML file (see examples/wattwatch.example.toml); `${VAR}` in a string is replaced by
+that environment variable, so secrets can stay out of the file."""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from .transports.link import CloudMode
+
+_ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand(value: Any) -> Any:
+    if isinstance(value, str):
+        return _ENV.sub(lambda m: os.environ.get(m.group(1), ""), value)
+    if isinstance(value, list):
+        return [expand(v) for v in value]
+    if isinstance(value, dict):
+        return {k: expand(v) for k, v in value.items()}
+    return value
+
+
+def split_listen(listen: str, default_port: int) -> tuple[str, int]:
+    host, _, port = listen.rpartition(":")
+    if not host:
+        return listen or "0.0.0.0", default_port
+    return host.strip("[]"), int(port)
+
+
+@dataclass(slots=True)
+class Server:
+    listen: str = "0.0.0.0:8883"
+    tls: bool = True
+    certfile: str = ""
+    keyfile: str = ""
+    allow_from: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class Cloud:
+    mode: str = "off"
+    host: str = "iot-broker-eur.ifpserver.com"
+    port: int = 8883
+    resolver: str = ""
+    verify_tls: bool = True
+    buffer_uploads: int = 288
+
+
+@dataclass(slots=True)
+class Poll:
+    interval: float = 30.0  # seconds between reads of the live values; 0 = only the stick's own uploads
+    medium_every: float = 300.0  # energy counters, temperatures, charge stage
+    slow_every: float = 900.0  # settings (shown read-only)
+    settle_seconds: float = 10.0  # wait after the stick connects before the first read
+
+
+@dataclass(slots=True)
+class Device:
+    stick_id: str = "*"
+    name: str = ""
+
+
+@dataclass(slots=True)
+class Mqtt:
+    enabled: bool = False
+    host: str = "localhost"
+    port: int = 1883
+    username: str = ""
+    password: str = ""
+    tls: bool = False
+    client_id: str = "wattwatch"
+    base_topic: str = "wattwatch"
+    discovery: bool = True
+    discovery_prefix: str = "homeassistant"
+    retain: bool = True
+    cloud_mode_control: bool = False
+
+
+@dataclass(slots=True)
+class Web:
+    enabled: bool = False
+    listen: str = "127.0.0.1:8080"
+    token: str = ""
+
+
+@dataclass(slots=True)
+class Alerts:
+    telegram_token: str = ""
+    telegram_chat: str = ""
+    webhook: str = ""
+    ntfy: str = ""
+    stick_offline_minutes: float = 15.0
+    cloud_down_minutes: float = 30.0
+    stale_minutes: float = 15.0
+    on: list[str] = field(default_factory=lambda: ["stick", "cloud", "guard", "cloud_dropped", "fault",
+                                                   "alarm", "stale"])
+
+
+@dataclass(slots=True)
+class Config:
+    data_dir: str = "./data"
+    log_level: str = "info"
+    server: Server = field(default_factory=Server)
+    cloud: Cloud = field(default_factory=Cloud)
+    poll: Poll = field(default_factory=Poll)
+    devices: list[Device] = field(default_factory=list)
+    mqtt: Mqtt = field(default_factory=Mqtt)
+    web: Web = field(default_factory=Web)
+    alerts: Alerts = field(default_factory=Alerts)
+
+    def device_for(self, stick_id: str) -> Device | None:
+        """The [[devices]] entry for a stick; None if devices are listed and none matches."""
+        if not self.devices:
+            return Device(stick_id, "")
+        for d in self.devices:
+            if d.stick_id == stick_id:
+                return d
+        for d in self.devices:
+            if d.stick_id in ("*", ""):
+                return d
+        return None
+
+
+def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
+    names = {f.name for f in fields(cls)}
+    unknown = set(raw) - names
+    if unknown:
+        raise ValueError(f"unknown setting(s) in [{where}]: {', '.join(sorted(unknown))}")
+    return cls(**raw)
+
+
+def from_dict(raw: dict[str, Any]) -> Config:
+    raw = expand(raw)
+    sections = {"server": Server, "cloud": Cloud, "poll": Poll, "mqtt": Mqtt, "web": Web, "alerts": Alerts}
+    kw: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key in sections:
+            kw[key] = _section(sections[key], value, key)
+        elif key == "devices":
+            kw[key] = [_section(Device, d, "devices") for d in value]
+        elif key in ("data_dir", "log_level"):
+            kw[key] = value
+        else:
+            raise ValueError(f"unknown setting {key!r}")
+    cfg = Config(**kw)
+    CloudMode(cfg.cloud.mode)  # validates
+    return cfg
+
+
+def load(path: str | os.PathLike[str] | None) -> Config:
+    if path is None:
+        return Config()
+    with Path(path).open("rb") as f:
+        return from_dict(tomllib.load(f))

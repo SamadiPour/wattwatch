@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "wattwatch",
+        "description": "wattwatch listens for the inverter's Wi-Fi stick. Afterwards, point the stick's cloud broker name (iot-broker-eur.ifpserver.com) at this Home Assistant host with a DNS override scoped to the stick, then restart the stick. It never changes an inverter setting.",
+        "data": {
+          "port": "Port the stick connects to",
+          "cloud_mode": "WattSeek cloud",
+          "poll_interval": "Read the inverter every (seconds, 0 = only the stick's own 5-minute uploads)",
+          "allow_from": "Only accept the stick from these addresses (comma-separated, empty = any)",
+          "cloud_host": "Vendor cloud broker"
+        }
+      }
+    },
+    "error": {
+      "port_in_use": "That port is already in use on this host."
+    },
+    "abort": {
+      "already_configured": "wattwatch is already set up on this port."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "poll_interval": "Read the inverter every (seconds, 0 = only the stick's own 5-minute uploads)",
+          "allow_from": "Only accept the stick from these addresses (comma-separated, empty = any)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "cloud_mode": {
+      "options": {
+        "off": "Off: local only, nothing reaches the WattSeek cloud",
+        "readonly": "Read-only: the app sees data; the cloud can only read",
+        "mirror": "Mirror: the cloud keeps full control, as without wattwatch"
+      }
+    }
+  }
+}

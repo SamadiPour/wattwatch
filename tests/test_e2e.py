@@ -1,0 +1,274 @@
+"""End to end over real TLS: a fake stick connects to wattwatch's server, wattwatch relays to a fake cloud
+broker, polls, decodes and publishes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import ssl
+import urllib.request
+
+import pytest
+from fakes import (
+    INVERTER_SN,
+    PREFIX,
+    PRODUCT_KEY,
+    STICK_ID,
+    STICK_PASSWORD,
+    FakeBroker,
+    FakeStick,
+    RegisterBank,
+    make_cert,
+    wait_for,
+)
+
+from wattwatch import config
+from wattwatch.core.app import App
+from wattwatch.protocol import modbus, stick
+from wattwatch.transports import link as link_mod
+
+BANK = {0x0042: 3, 0x0046: 0, 0x0047: 0, 0x0048: 0, 0x0049: 0, 0x0050: 2315, 0x0053: (-850) & 0xFFFF,
+        0x005B: 812, 0x0084: 100, 0x4103: 1}
+
+
+@pytest.fixture
+def certs(tmp_path):
+    return make_cert(tmp_path)
+
+
+def server_ctx(certs) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*certs)
+    return ctx
+
+
+def make_cfg(tmp_path, certs, mode: str, cloud_port: int, **poll) -> config.Config:
+    cfg = config.Config(data_dir=str(tmp_path / "data"))
+    cfg.server = config.Server(listen="127.0.0.1:0", tls=True, certfile=certs[0], keyfile=certs[1])
+    cfg.cloud = config.Cloud(mode=mode, host="127.0.0.1", port=cloud_port, verify_tls=False)
+    cfg.poll = config.Poll(interval=poll.get("interval", 0.3), medium_every=0, slow_every=0, settle_seconds=0.1)
+    cfg.devices = [config.Device("*", "inverter")]
+    return cfg
+
+
+async def start(cfg: config.Config) -> tuple[App, list]:
+    app = App(cfg)
+    readings: list = []
+    app.bus.subscribe("reading", readings.append)
+    await app.start()
+    return app, readings
+
+
+async def test_mirror_relays_cloud_and_keeps_our_reads_local(tmp_path, certs):
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    app, readings = await start(make_cfg(tmp_path, certs, "mirror", cloud.port))
+    bank = RegisterBank(BANK)
+    dev = FakeStick(app.server.port, bank)
+    await dev.start()
+    try:
+        # The relay logs in to the cloud exactly as the stick did.
+        await wait_for(lambda: cloud.connects and any(PREFIX in s for subs, _ in cloud.sessions for s in subs))
+        c = cloud.connects[0]
+        assert (c.client_id, c.username, c.password) == (STICK_ID, STICK_ID.encode(), STICK_PASSWORD.encode())
+
+        # Housekeeping goes to the cloud; the cloud's answer goes back to the stick.
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-1")
+        await wait_for(lambda: cloud.messages("thing/post"))
+        _, reply = stick.stick_down("tr-1", stick.REPLY_REGISTER,
+                                    {"msg": "Success", "code": "000200", "data": {"deviceId": "1111111111111111111"}})
+        await cloud.send(PREFIX + "rpc/request/abc", json.dumps(reply))
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        link = app.links[STICK_ID]
+        assert link.inverter_id == "1111111111111111111" and link.inverter_sn == INVERTER_SN
+        assert app.state.stick(STICK_ID)["inverter_id"] == "1111111111111111111"
+
+        # wattwatch's own reads: only 0x03 frames, answered, decoded, never at the cloud.
+        await wait_for(lambda: any(r[1]["source"] == "poll" for r in readings))
+        polls = dev.methods(stick.METHOD_DOWN)
+        assert polls and all(bytes.fromhex(c)[1] == 0x03 for p in polls for c in p["params"]["cmds"])
+        reading = next(r[1] for r in readings if r[1]["source"] == "poll")
+        assert reading["grid_voltage"] == 231.5 and reading["grid_power"] == 850 and reading["battery_soc"] == 100
+        ours = {p["params"]["executeId"] for p in polls}
+        at_cloud = [m for m in cloud.messages("thing/post") if m.get("method") == stick.METHOD_UP]
+        assert not any((m["params"].get("executeId") in ours) for m in at_cloud)
+        assert link.stats["kept_local"] >= 1
+
+        # The stick's periodic upload reaches the cloud and is decoded locally too.
+        await dev.upload([(0x0050, 0x0E)])
+        await wait_for(lambda: any("executeId" not in m["params"] for m in cloud.messages("thing/post")
+                                   if m.get("method") == stick.METHOD_UP))
+        await wait_for(lambda: any(r[1]["source"] == "upload" for r in readings))
+
+        # The cloud's own read (the app's Refresh) reaches the stick, and its answer goes back up.
+        _, refresh = stick.passthrough([modbus.build_read(0x0080, 0x0C)], "2222222222222220004")
+        await cloud.send(PREFIX + "rpc/request/r1", json.dumps(refresh))
+        await wait_for(lambda: any(m["params"].get("executeId") == "2222222222222220004"
+                                   for m in cloud.messages("thing/post") if m.get("method") == stick.METHOD_UP))
+        await wait_for(lambda: any(r[1]["source"] == "cloud" for r in readings))
+
+        # mirror: a cloud write passes unchanged (the owner trusts the vendor app).
+        write = bytes([1, 0x10, 0x41, 0x02, 0x00, 0x01, 0x02, 0x00, 0x01])
+        _, w = stick.passthrough([write + modbus.crc16(write)], "2222222222222220005")
+        await cloud.send(PREFIX + "rpc/request/w1", json.dumps(w))
+        await wait_for(lambda: bank.writes)
+    finally:
+        await dev.close()
+        await app.stop()
+        await cloud.close()
+
+
+async def test_readonly_drops_cloud_writes_and_firmware(tmp_path, certs):
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    app, _ = await start(make_cfg(tmp_path, certs, "readonly", cloud.port, interval=0))
+    events: list = []
+    app.bus.subscribe("event", events.append)
+    bank = RegisterBank(BANK)
+    dev = FakeStick(app.server.port, bank)
+    await dev.start()
+    try:
+        await wait_for(lambda: any(PREFIX in s for subs, _ in cloud.sessions for s in subs))
+        write = bytes([1, 0x06, 0x41, 0x02, 0x00, 0x01])
+        _, w = stick.passthrough([write + modbus.crc16(write)], "2222222222222220006")
+        await cloud.send(PREFIX + "rpc/request/w2", json.dumps(w))
+        _, r = stick.passthrough([modbus.build_read(0x0050, 2)], "2222222222222220007")
+        await cloud.send(PREFIX + "rpc/request/r2", json.dumps(r))
+        await wait_for(lambda: dev.methods(stick.METHOD_DOWN))
+        await asyncio.sleep(0.2)
+        assert [m["params"]["executeId"] for m in dev.methods(stick.METHOD_DOWN)] == ["2222222222222220007"]
+        assert bank.writes == []
+        assert app.links[STICK_ID].stats["dropped"] == 1
+        assert any(e[1] == "cloud" and "dropped" in e[2] for e in events)
+
+        # A firmware offer is replaced by a local "no update".
+        _, ota = stick.stick_down("tr-ota", stick.REPLY_OTA, {"data": {"hasUpdate": True, "url": "http://x"}})
+        await cloud.send(PREFIX + "rpc/request/o1", json.dumps(ota))
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        got = dev.methods(stick.METHOD_STICK_DOWN)[0]["params"]
+        assert got["funcKey"] == stick.REPLY_OTA and got["body"]["data"]["hasUpdate"] is False
+    finally:
+        await dev.close()
+        await app.stop()
+        await cloud.close()
+
+
+async def test_off_is_local_only(tmp_path, certs):
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    app, readings = await start(make_cfg(tmp_path, certs, "off", cloud.port))
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-2")
+        await dev.housekeeping(stick.FUNC_TIME_SYNC, trace="tr-3")
+        await wait_for(lambda: len(dev.methods(stick.METHOD_STICK_DOWN)) == 2)
+        replies = {m["params"]["funcKey"]: m for m in dev.methods(stick.METHOD_STICK_DOWN)}
+        local_id = replies[stick.REPLY_REGISTER]["params"]["body"]["data"]["deviceId"]
+        assert len(local_id) == 19 and app.state.stick(STICK_ID)["inverter_id"] == local_id
+        assert replies[stick.REPLY_TIME_SYNC]["traceId"] == "tr-3"
+        await wait_for(lambda: any(r[1]["source"] == "poll" for r in readings))
+        await dev.upload([(0x0050, 2)])
+        await asyncio.sleep(0.2)
+        assert cloud.connects == [] and cloud.published == []
+    finally:
+        await dev.close()
+        await app.stop()
+        await cloud.close()
+
+
+async def test_cloud_unreachable_falls_back_to_local_answers(tmp_path, certs, monkeypatch):
+    monkeypatch.setattr(link_mod, "HOUSEKEEPING_FALLBACK", 0.2)
+    cfg = make_cfg(tmp_path, certs, "mirror", 1)  # nothing listens on port 1
+    app, readings = await start(cfg)
+    app.state.update(STICK_ID, inverter_id="1111111111111111111")
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await dev.housekeeping(stick.FUNC_REGISTER, {"identifier": INVERTER_SN}, trace="tr-4")
+        await wait_for(lambda: dev.methods(stick.METHOD_STICK_DOWN))
+        body = dev.methods(stick.METHOD_STICK_DOWN)[0]["params"]["body"]
+        assert body["data"]["deviceId"] == "1111111111111111111"  # the cloud's id, cached
+        await wait_for(lambda: any(r[1]["source"] == "poll" for r in readings))
+        await dev.upload([(0x0050, 2)])
+        await wait_for(lambda: app.links[STICK_ID].describe()["buffered_uploads"] == 1)
+    finally:
+        await dev.close()
+        await app.stop()
+
+
+async def test_mqtt_discovery_and_web(tmp_path, certs):
+    out = FakeBroker()
+    await out.start()
+    cfg = make_cfg(tmp_path, certs, "off", 1)
+    cfg.mqtt = config.Mqtt(enabled=True, host="127.0.0.1", port=out.port)
+    cfg.web = config.Web(enabled=True, listen="127.0.0.1:0", token="s3cret")
+    app, _ = await start(cfg)
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await wait_for(lambda: out.messages("homeassistant/device/wattwatch_inverter/config"))
+        disc = out.messages("homeassistant/device/wattwatch_inverter/config")[-1]
+        assert disc["cmps"]["grid_voltage"]["unit_of_measurement"] == "V"
+        assert disc["cmps"]["grid_voltage"]["default_entity_id"] == "sensor.inverter_grid_voltage"
+        assert {c["p"] for c in disc["cmps"].values()} <= {"sensor", "binary_sensor"}
+        await wait_for(lambda: out.messages("wattwatch/inverter/state"))
+        state = out.messages("wattwatch/inverter/state")[-1]
+        assert state["grid_voltage"] == 231.5 and "pv1_voltage" in state and state["faults"] == "none"
+
+        base = f"http://127.0.0.1:{app.web.port}"
+
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                return r.status, r.read().decode()
+
+        def put(path, body, token):
+            req = urllib.request.Request(base + path, data=body.encode(), method="PUT",
+                                         headers={"Authorization": f"Bearer {token}"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        status, text = await asyncio.to_thread(get, "/metrics")
+        assert status == 200 and 'wattwatch_grid_voltage{device="inverter"} 231.5' in text
+        status, text = await asyncio.to_thread(get, "/api/v1/devices/inverter")
+        assert json.loads(text)["reading"]["battery_soc"] == 100
+        assert await asyncio.to_thread(put, "/api/v1/devices/inverter/cloud", '{"mode":"readonly"}', "nope") == 401
+        assert await asyncio.to_thread(put, "/api/v1/devices/inverter/cloud", '{"mode":"bogus"}', "s3cret") == 400
+        assert await asyncio.to_thread(put, "/api/v1/devices/inverter/cloud", '{"mode":"readonly"}', "s3cret") == 200
+        assert app.links[STICK_ID].cloud_mode == "readonly"
+        assert app.state.stick(STICK_ID)["cloud_mode"] == "readonly"
+    finally:
+        await dev.close()
+        await app.stop()
+        await out.close()
+
+
+def test_product_key_constant_is_used():
+    assert PRODUCT_KEY in PREFIX
+
+
+async def test_reconnect_keeps_the_new_relay(tmp_path, certs):
+    """A stick that reconnects (new session) keeps a working cloud link after the old session is cleaned up."""
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    app, _ = await start(make_cfg(tmp_path, certs, "mirror", cloud.port, interval=0))
+    first = FakeStick(app.server.port, RegisterBank(BANK))
+    await first.start()
+    second = FakeStick(app.server.port, RegisterBank(BANK))
+    try:
+        await wait_for(lambda: app.links[STICK_ID].upstream_ready())
+        await second.start()  # same client id: the server drops the first session
+        await wait_for(lambda: len(cloud.connects) >= 2)
+        await wait_for(lambda: app.links[STICK_ID].upstream_ready())
+        await asyncio.sleep(0.3)
+        assert app.links[STICK_ID].upstream_ready()
+        await second.upload([(0x0050, 2)])
+        await wait_for(lambda: any(m.get("method") == stick.METHOD_UP for m in cloud.messages("thing/post")))
+    finally:
+        await first.close()
+        await second.close()
+        await app.stop()
+        await cloud.close()

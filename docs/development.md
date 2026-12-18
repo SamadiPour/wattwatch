@@ -1,0 +1,35 @@
+# Development
+
+```bash
+uv venv && uv pip install -e '.[dev]'
+ruff check src tests scripts custom_components --exclude custom_components/wattwatch/wattwatch
+pytest -q
+```
+
+The tests need `openssl` (they make throwaway certificates). `tests/test_e2e.py` runs the whole daemon over TLS
+against a fake stick (`tests/fakes.py`: answers Modbus reads from a register bank, sends housekeeping and
+uploads) and a fake cloud broker.
+
+## The Home Assistant integration
+
+The integration carries a copy of the library in `custom_components/wattwatch/wattwatch/`. After changing
+anything under `src/wattwatch`, refresh it (a test fails otherwise):
+
+```bash
+python scripts/vendor_into_integration.py
+```
+
+Its tests need Home Assistant, so they run in their own virtualenv (Python 3.13+):
+
+```bash
+uv venv --python 3.13 .venv-ha
+uv pip install --python .venv-ha/bin/python -e . pytest-homeassistant-custom-component
+.venv-ha/bin/python -m pytest -o addopts="" tests/ha -q
+```
+
+## Release
+
+1. Bump `__version__` in `src/wattwatch/__init__.py` and `version` in `custom_components/wattwatch/manifest.json`,
+   refresh the vendored copy, update `CHANGELOG.md`.
+2. Tag `vX.Y.Z` and push the tag; the release workflow builds the Docker image for amd64 and arm64 and
+   publishes it to `ghcr.io/ahbanavi/wattwatch`.

@@ -1,0 +1,61 @@
+# wattwatch configuration. Every setting is optional; the values shown are the defaults unless noted.
+# "${NAME}" in any string is replaced by the environment variable NAME.
+
+data_dir = "./data"          # state.json lives here (no credentials, ever)
+log_level = "info"
+
+[server]                     # the built-in MQTT server the stick connects to
+listen = "0.0.0.0:8883"      # the stick always uses TLS on 8883
+tls = true
+certfile = "./data/tls/stick.crt"   # any certificate works: the stick does not check it (`wattwatch cert`)
+keyfile = "./data/tls/stick.key"
+allow_from = []              # e.g. ["192.168.1.50"]: only the stick's address may connect
+
+[cloud]
+mode = "off"                 # off = local only | readonly = the cloud gets the data and may only read |
+                             # mirror = the cloud gets everything and may send anything (as without wattwatch)
+host = "iot-broker-eur.ifpserver.com"   # the stick's broker (EU region)
+port = 8883
+resolver = ""                # DNS server for finding the real broker when your DNS override is not scoped
+                             # to the stick, e.g. "1.1.1.1"
+verify_tls = true            # wattwatch checks the cloud's certificate (the stick itself does not)
+buffer_uploads = 288         # periodic uploads held while the cloud is unreachable (288 = a day at 5 min)
+
+[poll]
+interval = 30                # seconds between reads of the live values; 0 = only the stick's own uploads
+medium_every = 300           # energy counters, temperatures, charge stage
+slow_every = 900             # settings (shown read-only)
+settle_seconds = 10
+
+# [[devices]]                # optional: name your inverter (used in MQTT topics and entity ids)
+# stick_id = "*"             # the stick's id, or "*" for any
+# name = "inverter"
+
+[mqtt]                       # publish readings, with Home Assistant discovery
+enabled = false
+host = "localhost"
+port = 1883
+username = ""
+password = "${WATTWATCH_MQTT_PASSWORD}"
+tls = false
+client_id = "wattwatch"
+base_topic = "wattwatch"
+discovery = true
+discovery_prefix = "homeassistant"
+retain = true
+cloud_mode_control = false   # true adds a "Cloud relay mode" select in Home Assistant
+
+[web]                        # HTTP API: /api/v1/devices, /healthz, /metrics
+enabled = false
+listen = "127.0.0.1:8080"
+token = "${WATTWATCH_TOKEN}" # needed to change the cloud mode over the API; empty = not allowed
+
+[alerts]                     # any of these; each problem alerts when it starts and when it clears
+telegram_token = ""
+telegram_chat = ""
+webhook = ""                 # JSON POST {"title", "message", ...}
+ntfy = ""                    # e.g. "https://ntfy.sh/your-topic"
+stick_offline_minutes = 15
+cloud_down_minutes = 30
+stale_minutes = 15
+on = ["stick", "cloud", "guard", "cloud_dropped", "fault", "alarm", "stale"]

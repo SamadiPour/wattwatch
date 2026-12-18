@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wattwatch"
+dynamic = ["version"]
+description = "Local, read-only monitoring for WattSeek (JSD Solar family) hybrid inverters through their built-in Wi-Fi stick: MQTT/Home Assistant, Prometheus, alerts, with the vendor cloud kept working, read-only or cut off."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "wattwatch contributors" }]
+keywords = ["inverter", "wattseek", "jsd-solar", "maxhub", "solar", "home-assistant", "mqtt", "modbus", "monitoring"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Framework :: AsyncIO",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Home Automation",
+  "Topic :: System :: Monitoring",
+  "Topic :: System :: Hardware",
+]
+# Standard library only.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "ruff>=0.6"]
+
+[project.scripts]
+wattwatch = "wattwatch.cli.main:main"
+
+[project.urls]
+Homepage = "https://github.com/ahbanavi/wattwatch"
+Documentation = "https://github.com/ahbanavi/wattwatch/tree/main/docs"
+Issues = "https://github.com/ahbanavi/wattwatch/issues"
+
+[tool.hatch.version]
+path = "src/wattwatch/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wattwatch"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/wattwatch", "tests", "docs", "examples", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+timeout = 60
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
