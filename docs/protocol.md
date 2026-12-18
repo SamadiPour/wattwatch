@@ -9,7 +9,7 @@ and validated by wattseek-wifi/-ble.
 
 | | |
 |---|---|
-| Broker | `iot-broker-eur.ifpserver.com:8883` (EU), TLS 1.2/1.3, real certificate `*.bytello.com` (DigiCert), not checked by the stick |
+| Broker | `iot-broker-eur.ifpserver.com:8883` (EU), TLS 1.2/1.3, a public certificate (`*.ifpserver.com`, DigiCert), not checked by the stick |
 | MQTT | 3.1.1, keepalive 420 s, clean session off, QoS 1 |
 | Login | client id = username = stick id (19 digits); per-device 32-hex password |
 | Up | `/sys/<product_key>/<stick_id>/thing/post` |
