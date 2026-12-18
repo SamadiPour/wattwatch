@@ -106,7 +106,7 @@ def test_bus_and_bms_block_are_read_every_few_minutes():
     for key in ("bus_voltage", "bms_charge_current_limit", "bms_discharge_current_limit", "bms_charge_voltage_limit",
                 "bms_alarm2_code", "bms_fault2_code", "bms_link_state", "bms_remaining_capacity"):
         addr = registers.BY_KEY[key].address
-        assert any(s <= addr < s + n for s, n in fast), key
+        assert any(s <= addr < s + n for s, n in medium), key
 
 
 def test_settings_fallback_blocks_cover_every_named_setting():
