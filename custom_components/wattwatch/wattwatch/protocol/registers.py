@@ -29,9 +29,19 @@ def _energy(key: str, name: str, addr: int) -> Reg:
     return Reg(key, name, addr, 0.01, False, "kWh", "energy", "total_increasing", 2)
 
 
-def _setting(key: str, name: str, addr: int, scale: float, unit: str) -> Reg:
-    return Reg(key, name, addr, scale, False, unit, "voltage", None, 1, True)
+def _setting(key: str, name: str, addr: int, scale: float, unit: str, device_class: str | None = "voltage") -> Reg:
+    return Reg(key, name, addr, scale, False, unit, device_class, None, 1, True)
 
+
+def _code(key: str, name: str, addr: int) -> Reg:
+    """A raw status or bit-field word, kept as a number next to the values (diagnostic)."""
+    return Reg(key, name, addr, 1, False, None, None, "measurement", 1, True)
+
+
+# Registers inside the settings block that are not settings: the inverter's clock (seconds, minutes, hours, day,
+# month, two-digit year; it runs by itself) and the stick's Wi-Fi state.
+CLOCK_ADDR = 0x4134
+WIFI_STATUS_ADDR = 0x4143
 
 REGISTERS: tuple[Reg, ...] = (
     # --- Grid ---------------------------------------------------------------
@@ -64,6 +74,24 @@ REGISTERS: tuple[Reg, ...] = (
     Reg("bms_soh", "BMS state of health", 0x0197, 1, False, "%", None),
     Reg("bms_charge_current_limit", "BMS charge current limit", 0x019B, 0.1, False, "A", "current"),
     Reg("bms_discharge_current_limit", "BMS discharge current limit", 0x019C, 0.1, False, "A", "current"),
+    # The BMS's remaining and full capacity (10 mAh steps).
+    Reg("bms_remaining_capacity", "BMS remaining capacity", 0x0198, 0.01, False, "Ah", None),
+    Reg("bms_full_capacity", "BMS full charge capacity", 0x0199, 0.01, False, "Ah", None),
+    # The charge voltage the BMS asks for (the map's "CV point"); the inverter follows it with BMS protocols.
+    Reg("bms_charge_voltage_limit", "BMS charge voltage request", 0x019A, 0.1, True, "V", "voltage"),
+    # The BMS link's raw words: 0x008F-0x0092 in the main block, 0x01A1-0x01A2 in the BMS block. Bit meanings
+    # are not documented, so they stay numbers; a change of any of them is worth a look after a stop.
+    _code("bms_comm_status", "BMS communication status", 0x008F),
+    # The inverter's link to the BMS: 0 searching for the BMS ID, 1 remote lock, 2 locked (per the map).
+    _code("bms_link_state", "BMS link state", 0x0191),
+    _code("bms_fault_code", "BMS fault code", 0x0091),
+    _code("bms_alarm_code", "BMS alarm code", 0x0092),
+    _code("bms_alarm2_code", "BMS alarm code 2", 0x01A1),
+    _code("bms_fault2_code", "BMS fault code 2", 0x01A2),
+    # --- Inverter internals ---------------------------------------------------
+    # The DC bus between the battery converter and the inverter stage (about 440 V on grid, 455 V on battery):
+    # fault 3 "Bus undervoltage" is this value falling below its limit.
+    Reg("bus_voltage", "DC bus voltage", 0x0154, 0.1, True, "V", "voltage"),
     # --- PV -----------------------------------------------------------------
     Reg("pv1_voltage", "PV1 voltage", 0x0096, 0.1, False, "V", "voltage"),
     Reg("pv1_current", "PV1 current", 0x0097, 0.01, False, "A", "current"),
@@ -111,13 +139,25 @@ REGISTERS: tuple[Reg, ...] = (
     Reg("ambient_temperature", "Ambient temperature", 0x0334, 0.1, True, "°C", "temperature", diagnostic=True),
     Reg("discharge_temperature", "Discharge temperature", 0x0335, 0.1, True, "°C", "temperature", diagnostic=True),
     Reg("fan_speed", "Fan speed", 0x0320, 1, False, "%", None, diagnostic=True),
+    # Non-zero means stalled, per the map; some units read 3 while the fan is simply off.
+    _code("fan_status", "Fan status", 0x0321),
+    # The stick's Wi-Fi state, kept by the inverter in the settings block (changes by itself, so not a setting).
+    _code("wifi_status", "Wi-Fi status", WIFI_STATUS_ADDR),
     # --- Settings, shown read-only (wattwatch never writes them) ------------
+    _setting("battery_low_voltage", "Battery low voltage (setting)", 0x4108, 0.1, "V"),
+    _setting("battery_shutdown_voltage", "Battery shutdown voltage (setting)", 0x4109, 0.1, "V"),
     _setting("constant_charge_voltage", "Constant charge voltage (setting)", 0x410A, 0.1, "V"),
     _setting("float_charge_voltage", "Float charge voltage (setting)", 0x410B, 0.1, "V"),
     _setting("back_to_grid_voltage", "Switch to grid voltage (setting)", 0x410C, 0.1, "V"),
     _setting("back_to_battery_voltage", "Switch to battery voltage (setting)", 0x410D, 0.1, "V"),
     _setting("grid_low_voltage", "Grid low voltage (setting)", 0x410E, 1, "V"),
     _setting("grid_high_voltage", "Grid high voltage (setting)", 0x410F, 1, "V"),
+    _setting("equalization_voltage", "Equalization voltage (setting)", 0x4113, 0.1, "V"),
+    _setting("equalization_time", "Equalization time (setting)", 0x4114, 1, "min", "duration"),
+    _setting("equalization_delay", "Equalization delay (setting)", 0x4115, 1, "min", "duration"),
+    _setting("equalization_interval", "Equalization interval (setting)", 0x4116, 1, "d", "duration"),
+    _setting("dual_output_cutoff_voltage", "Dual output cutoff voltage (setting)", 0x4118, 0.1, "V"),
+    _setting("feed_in_power", "Grid feed-in power (setting)", 0x412F, 0.1, "kW", "power"),
 )
 
 # Identity, as the vendor app shows it: serial number (ASCII, 0x0000-0x0006), protocol version (0x0010-0x0011,
@@ -173,15 +213,62 @@ class EnumSetting:
     name: str
     address: int
     options: dict[int, str]
+    other: str | None = None  # format for a value not in options, e.g. "{}%"; None: "unknown_<value>"
+
+    def label(self, raw: int) -> str:
+        if raw in self.options:
+            return self.options[raw]
+        return self.other.format(raw) if self.other else f"unknown_{raw}"
 
 
+# Settings as the vendor app shows them. 0xFFF1 and 0xFFF2 are the inverter's "off" and "unlimited" markers.
+OFF, UNLIMITED = 0xFFF1, 0xFFF2
+_ON_OFF = {0: "off", 1: "on"}
 _AC_CURRENT = {2: "2A"} | {a: f"{a}A" for a in range(10, 130, 10)}
+_SOC = {OFF: "off"}
+
+
+def _switch(key: str, name: str, addr: int) -> EnumSetting:
+    return EnumSetting(key, f"{name} (setting)", addr, _ON_OFF)
+
+
 ENUM_SETTINGS: tuple[EnumSetting, ...] = (
+    EnumSetting("output_voltage_setting", "Output voltage (setting)", 0x4100,
+                {0: "208V", 1: "220V", 2: "230V", 3: "240V"}),
+    EnumSetting("output_frequency_setting", "Output frequency (setting)", 0x4101, {0: "50Hz", 1: "60Hz"}),
     EnumSetting("output_priority", "Output priority (setting)", 0x4102,
                 {0: "GPB", 1: "PGB", 2: "PBG", 3: "MKS"}),
     EnumSetting("operating_mode", "Operating mode (setting)", 0x4103, {0: "APP", 1: "UPS", 2: "GEN"}),
     EnumSetting("charging_priority", "Charging priority (setting)", 0x4104, {0: "PNG", 1: "OPV", 2: "PVF"}),
     EnumSetting("ac_charging_current", "AC charging current (setting)", 0x4105, _AC_CURRENT),
+    EnumSetting("max_charging_current", "Maximum charging current (setting)", 0x4106,
+                {0: "2A"} | {i: f"{10 * i}A" for i in range(1, 13)}),
+    EnumSetting("battery_type", "Battery type (setting)", 0x4107,
+                {0: "Lead-acid", 1: "Flooded", 2: "Ternary lithium", 3: "LiFePO4", 4: "User-defined"}),
+    _switch("equalization", "Equalization charging", 0x4112),
+    _switch("equalize_now", "Equalize now", 0x4117),
+    EnumSetting("dual_output_time", "Dual output time (setting)", 0x4119, {OFF: "off", UNLIMITED: "unlimited"},
+                "{} min"),
+    EnumSetting("bms_protocol", "BMS protocol (setting)", 0x411E,
+                {0: "off", 1: "CVTE", 2: "Growatt", 3: "Voltronic", 4: "Pylon", 5: "China Tower", 6: "PACE"}),
+    EnumSetting("bms_id", "BMS ID (setting)", 0x411F, {OFF: "auto"}, "{}"),
+    EnumSetting("shutdown_soc", "Low SOC shutdown (setting)", 0x4120, _SOC, "{}%"),
+    EnumSetting("back_to_battery_soc", "Switch to battery SOC (setting)", 0x4121, _SOC, "{}%"),
+    EnumSetting("back_to_grid_soc", "Switch to grid SOC (setting)", 0x4122, _SOC, "{}%"),
+    _switch("charging_off", "Turn off charging", 0x4124),
+    _switch("screen_auto_off", "Screen auto off", 0x4125),
+    _switch("overtemperature_restart", "Restart after overtemperature", 0x4127),
+    _switch("overload_restart", "Restart after overload", 0x4128),
+    _switch("overload_bypass", "Bypass on overload", 0x4129),
+    _switch("power_saving", "Low power mode", 0x412A),
+    _switch("soft_start_after_relay", "Soft start after output relay", 0x412C),
+    _switch("battery_open_alarm", "Battery disconnected alarm", 0x412D),
+    EnumSetting("feed_in_mode", "Grid feed-in (setting)", 0x412E, {0: "off", 1: "INT", 2: "CT", 3: "MET"}),
+    _switch("buzzer_muted", "Buzzer muted", 0x4130),
+    _switch("return_to_main_screen", "Return to main screen", 0x4131),
+    _switch("input_change_warning", "Input change warning", 0x4132),
+    EnumSetting("max_discharging_current", "Maximum discharging current (setting)", 0x4142,
+                {OFF: "off", UNLIMITED: "unlimited"} | {i: f"{10 + 5 * i}A" for i in range(31)}),
 )
 
 # Readings split in two: values that change all the time (stored with every reading) and the inverter's
@@ -202,18 +289,25 @@ def address_keys() -> dict[int, str]:
     out.update({STATE_ADDR: "inverter_state", CHARGE_STAGE_ADDR: "charge_stage", FAULT1_ADDR: "faults (1)",
                 FAULT2_ADDR: "faults (2)", ALARM1_ADDR: "alarms (1)", ALARM2_ADDR: "alarms (2)"})
     out.update({s.address: s.key for s in ENUM_SETTINGS})
+    out.update({CLOCK_ADDR + i: f"inverter_clock ({part})"
+                for i, part in enumerate(("second", "minute", "hour", "day", "month", "year"))})
     return out
 
 # --- Read plan --------------------------------------------------------------------------------------
 # (span, member blocks). A span is read as one frame; if the inverter keeps rejecting it (a read that
 # crosses unmapped addresses), the poller falls back to the member blocks. Spans verified on hardware
-# by wattseek-wifi; each member block <= 16 registers.
+# by wattseek-wifi or on a VMH6KU-class unit; each member block <= 16 registers.
 Span = tuple[int, int]
 FAST: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     ((0x0042, 0x5C), ((0x0042, 0x08), (0x0050, 0x0E), (0x0080, 0x0C), (0x0096, 0x08))),
     # 0x11, not wattseek-wifi's 0x10: output_energy_total is 32-bit at 0x0227-0x0228.
     ((0x0218, 0x11), ((0x0218, 0x0F), (0x0227, 0x02))),
     ((0x0260, 0x0F), ((0x0260, 0x0F),)),
+    # DC bus voltage. Every poll: it shows a failing bus before fault 3 stops the output.
+    ((0x0150, 0x08), ((0x0150, 0x08),)),
+    # The BMS block: limits, charge voltage request, SOC, SOH, temperature, alarm and fault words. Every poll:
+    # the discharge limit dropping to 0 is how a BMS stops the output, and it can come and go within minutes.
+    ((0x0190, 0x13), ((0x0190, 0x10), (0x01A0, 0x03))),
 )
 MEDIUM: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     ((0x01B7, 0x10), ((0x01B7, 0x10),)),
@@ -222,12 +316,13 @@ MEDIUM: tuple[tuple[Span, tuple[Span, ...]], ...] = (
     ((CHARGE_STAGE_ADDR, 0x01), ((CHARGE_STAGE_ADDR, 0x01),)),
 )
 MEDIUM += (
-    ((0x0195, 0x08), ((0x0195, 0x03), (0x019B, 0x02))),  # BMS limits, SOC, SOH, cell temperature
     ((0x0275, 0x08), ((0x0275, 0x08),)),  # the vendor app's PV statistics
 )
 SLOW: tuple[tuple[Span, tuple[Span, ...]], ...] = (
-    ((0x4100, 0x44), ((0x4100, 0x10), (0x4110, 0x10), (0x4120, 0x10), (0x4142, 0x02))),
-    ((0x414B, 0x01), ((0x414B, 0x01),)),  # an output setting the vendor app reads
+    ((0x4100, 0x44), ((0x4100, 0x10), (0x4110, 0x10), (0x4120, 0x10), (0x4130, 0x10), (0x4140, 0x04))),
+    # The rest of the settings block, with the dual output cutoff SOC (0x414B) the vendor app reads. A one-register
+    # read of 0x414B alone went unanswered whenever it came in the first poll's long batch.
+    ((0x4144, 0x09), ((0x4144, 0x09),)),
     ((0x0000, 0x1C), ((0x0000, 0x0A), (0x0010, 0x02), (0x001A, 0x02))),  # serial, protocol and firmware version
 )
 TIERS = {"fast": FAST, "medium": MEDIUM, "slow": SLOW}
@@ -304,18 +399,33 @@ def decode(words: dict[int, int]) -> dict[str, object]:
         out["problem"] = bool(out.get("faults")) or bool(out.get("alarms"))
     for setting in ENUM_SETTINGS:
         if (raw := words.get(setting.address)) is not None:
-            out[setting.key] = setting.options.get(raw, f"unknown_{raw}")
+            out[setting.key] = setting.label(raw)
     out.update(identity(words))
-    named = {r.address for r in REGISTERS if r.key in SETTING_KEYS} | {s.address for s in ENUM_SETTINGS}
     raw_settings = {f"0x{a:04X}": v for a, v in sorted(words.items())
-                    if SETTINGS_RANGE[0] <= a < SETTINGS_RANGE[1] and a not in named}
+                    if SETTINGS_RANGE[0] <= a < SETTINGS_RANGE[1] and a not in _NOT_RAW_SETTINGS}
     if raw_settings:
         out["settings_raw"] = raw_settings
     return out
 
 
+# Settings-block addresses that never appear as raw settings: the named ones, the clock and the Wi-Fi state.
+_NOT_RAW_SETTINGS = frozenset({r.address for r in REGISTERS if SETTINGS_RANGE[0] <= r.address < SETTINGS_RANGE[1]}
+                              | {s.address for s in ENUM_SETTINGS} | set(range(CLOCK_ADDR, CLOCK_ADDR + 6)))
+
+
+def inverter_clock(words: dict[int, int]) -> str | None:
+    """The inverter's own clock (0x4134-0x4139) as "YYYY-MM-DD HH:MM:SS", or None if unread or not a time."""
+    parts = [words.get(CLOCK_ADDR + i) for i in range(6)]
+    if any(p is None for p in parts):
+        return None
+    sec, minute, hour, day, month, year = parts
+    if not (sec < 60 and minute < 60 and hour < 24 and 1 <= day <= 31 and 1 <= month <= 12 and year < 100):
+        return None
+    return f"{2000 + year:04d}-{month:02d}-{day:02d} {hour:02d}:{minute:02d}:{sec:02d}"
+
+
 def identity(words: dict[int, int]) -> dict[str, str]:
-    """Serial number, protocol and firmware version, as the vendor app shows them."""
+    """Serial number, protocol and firmware version, as the vendor app shows them; the inverter's clock."""
     out: dict[str, str] = {}
     serial = [words.get(SERIAL_ADDR + i) for i in range(SERIAL_WORDS)]
     if all(w is not None for w in serial):
@@ -328,4 +438,6 @@ def identity(words: dict[int, int]) -> dict[str, str]:
     f0, f1 = words.get(FIRMWARE_ADDR), words.get(FIRMWARE_ADDR + 1)
     if f0 is not None and f1 is not None:
         out["firmware_version"] = f"V{f0 >> 8}.{f0 & 0xFF}.{f1}"
+    if (clock := inverter_clock(words)) is not None:
+        out["inverter_clock"] = clock
     return out

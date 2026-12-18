@@ -76,7 +76,7 @@ def test_identity_and_raw_settings():
     assert "bms_soh" not in r  # 0x7FFF: no data
     named = {s.address: 1 for s in registers.ENUM_SETTINGS} | {
         registers.BY_KEY[k].address: 540 for k in registers.SETTING_KEYS if k in registers.BY_KEY}
-    old = settings_of(registers.decode(named | {0x4113: 5}))
-    new = settings_of(registers.decode(named | {0x4113: 6, 0x4120: 1}))
-    assert old["0x4113"] == 5
-    assert settings_diff(old, new) == ["Register 0x4113: 5 → 6"]  # 0x4120 is new, not a change
+    old = settings_of(registers.decode(named | {0x4126: 5}))
+    new = settings_of(registers.decode(named | {0x4126: 6, 0x4140: 1}))
+    assert old["0x4126"] == 5
+    assert settings_diff(old, new) == ["Register 0x4126: 5 → 6"]  # 0x4140 is new, not a change

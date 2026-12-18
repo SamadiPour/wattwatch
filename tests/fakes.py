@@ -100,7 +100,8 @@ class FakeStick:
         self.received.append(message)
         if message.get("method") == stick.METHOD_DOWN:
             params = message["params"]
-            content = [{"cmd": c, "data": self.bank.answer(bytes.fromhex(c)).hex()} for c in params["cmds"]]
+            # Like the real stick: only the first 10 frames of a passthrough are answered.
+            content = [{"cmd": c, "data": self.bank.answer(bytes.fromhex(c)).hex()} for c in params["cmds"][:10]]
             await self.up({"method": stick.METHOD_UP,
                            "params": {"mainDeviceId": "x", "content": content, "executeId": params["executeId"],
                                       "localDateTime": dt.datetime.now().isoformat(timespec="seconds")},

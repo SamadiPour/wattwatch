@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Fix: the stick answers only the first 10 frames of one passthrough and drops the rest silently. The first poll
+  after a start reads every tier at once (12-13 frames), so the end of it was lost: spans with smaller blocks to
+  fall back to were read again, one-block spans (0x414B) never. Reads now go out at most 10 frames per message.
+- Fix: the inverter's clock (0x4134-0x4139) and the stick's Wi-Fi state (0x4143) were stored as settings, so every
+  settings read wrote a new settings-history row and a "settings changed" event. The clock is now the reading's
+  `inverter_clock` ("YYYY-MM-DD HH:MM:SS"), the Wi-Fi state `wifi_status`.
+- Fix: a settings register read for the first time no longer makes an empty "settings changed" event or a
+  "– → value" line in the settings history.
+- New values, read every poll: the DC bus voltage (`bus_voltage`, the value behind fault 3 "Bus undervoltage")
+  and the BMS block: charge voltage request, link state, remaining and full capacity, the BMS's own alarm and
+  fault words, and its current limits every 30 s instead of every 5 minutes. Also the BMS communication status,
+  fault and alarm words of the main block (0x008F, 0x0091, 0x0092) and the fan status (0x0321).
+- Every setting the vendor app shows now has a name (33 more: output voltage and frequency, maximum charging and
+  discharging current, battery type, low and shutdown voltage, equalization, dual output, BMS protocol and ID,
+  the SOC levels, the on/off switches, feed-in); the dashboard lists them all, in register order.
+
 ## 0.3.1
 
 - `wattwatch import-cloud`: imports the vendor cloud's history (the WattSeek / MAXHUB Solar web app's

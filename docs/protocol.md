@@ -21,7 +21,7 @@ and validated by wattseek-wifi/-ble.
 |---|---|---|
 | `thing.event.stickUp.post` | up | `sub.device.register`, `stick.time.sync.request`, `ota.upgrade.request` (each repeated about every 16 s until answered; no data until then), `stick.status` (Wi-Fi, signal, upload cycle) |
 | `thing.service.stickDownCmd` | down | The answers: `sub.device.register.response` (hands out the inverter id), `stick.time.sync.response`, `ota.upgrade.response` |
-| `thing.service.down` | down | Modbus passthrough: `params.cmds` = RTU frames as hex (slave 1, CRC included), `params.executeId` |
+| `thing.service.down` | down | Modbus passthrough: `params.cmds` = RTU frames as hex (slave 1, CRC included), `params.executeId`. The stick answers only the first 10 frames and drops the rest without a word, so wattwatch sends at most 10 per message |
 | `thing.event.up.post` | up | `params.content` = `[{cmd, data}]` raw RTU answers; with the request's `executeId`, or without one for the periodic upload (17 fixed reads every `dataUploadCycle` minutes, 5 by default) |
 
 wattwatch tells its own answers from the cloud's by the `executeId`: it generates its own (19 digits, like the
@@ -31,7 +31,8 @@ cloud's), remembers them for 15 minutes, and never forwards an answer carrying o
 
 [`src/wattwatch/protocol/registers.py`](../src/wattwatch/protocol/registers.py): addresses, scales, signedness,
 32-bit pairs (high word first), the state machine (0x0042), fault and alarm bits (0x0046-0x0049), charge stage
-(0x0176) and the settings block (0x4100-0x4143, read only). Reads that cross unmapped addresses are rejected by
+(0x0176) and the settings block (0x4100-0x414C, read only; the inverter's clock at 0x4134-0x4139 and the stick's
+Wi-Fi state at 0x4143 sit inside it but are not settings). Reads that cross unmapped addresses are rejected by
 the inverter; the read plan uses spans verified on hardware and falls back to smaller blocks when a span keeps
 failing.
 
@@ -40,6 +41,15 @@ Differences from wattseek-wifi, both checked on hardware against the vendor clou
 - The output span is `0x0218+0x11` (not `0x10`), so the low word of the 32-bit output energy total at
   0x0227-0x0228 is read too.
 - BMS temperature (0x008B) is in 0.1 °C (raw 232 = 23.2 °C), not whole degrees.
+
+Beyond wattseek-wifi, checked on a VMH6KU-class unit (Marsriva MR-SPF6.5K, firmware V1.0.40) against the values
+its Bluetooth link and the vendor app show:
+
+| Span | Values |
+|---|---|
+| `0x0150+0x08` | DC bus voltage (0x0154, 0.1 V): about 435 V on grid, 455 V on battery; fault 3 "Bus undervoltage" is it falling too low |
+| `0x0190+0x13` | The BMS block: link state (0x0191), remaining and full capacity (0x0198-0x0199, 10 mAh), the charge voltage the BMS asks for (0x019A), its current limits (0x019B-0x019C), alarm and fault words (0x01A1-0x01A2). 0x0193-0x0194 repeat 0x0088-0x0089. Read every poll: a BMS stops the output by dropping its discharge limit to 0, and the drop can be short |
+| `0x4100+0x44`, `0x4144+0x09` | Every setting the vendor app shows, named (output, battery, equalization, BMS, SOC, switches, feed-in, maximum discharge current); 0xFFF1 and 0xFFF2 mean "off" and "unlimited" |
 
 The cloud's "output" values (voltage, current, active and apparent power, percentage) are the load registers
 0x0058-0x005D here.

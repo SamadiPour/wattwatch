@@ -132,8 +132,8 @@ class ChangeDetector:
         if settings is not None:
             old = last.get("settings")
             last["settings"] = settings
-            if old is not None and old != settings:
-                changes = settings_diff(old, settings)
+            changes = settings_diff(old, settings) if old is not None and old != settings else []
+            if changes:  # a register read for the first time is no change, so no event either
                 self._emit(device, "settings", "Inverter settings changed: " + "; ".join(changes), "warning",
                            changes=changes, old=old, new=settings, at=now_at)
 

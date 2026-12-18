@@ -43,12 +43,14 @@ def _decimals(scale: float) -> int:
 
 def register_info() -> dict[str, Any]:
     """Names and units of every reading key, so clients need no copy of the register map."""
-    regs = {r.key: {"name": r.name, "unit": r.unit, "kind": r.device_class, "decimals": _decimals(r.scale),
+    regs = {r.key: {"name": r.name, "address": r.address, "unit": r.unit, "kind": r.device_class,
+                    "decimals": _decimals(r.scale),
                     "group": "setting" if r.state_class is None
                     else "energy" if r.state_class == "total_increasing" else "measurement"}
             for r in registers.REGISTERS}
     for s in registers.ENUM_SETTINGS:
-        regs[s.key] = {"name": s.name, "unit": None, "kind": "enum", "group": "setting", "options": s.options}
+        regs[s.key] = {"name": s.name, "address": s.address, "unit": None, "kind": "enum", "group": "setting",
+                       "options": s.options}
     return regs
 
 

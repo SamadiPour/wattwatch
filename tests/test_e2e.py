@@ -29,7 +29,7 @@ from wattwatch.protocol import modbus, stick
 from wattwatch.transports import link as link_mod
 
 BANK = {0x0042: 3, 0x0046: 0, 0x0047: 0, 0x0048: 0, 0x0049: 0, 0x0050: 2315, 0x0053: (-850) & 0xFFFF,
-        0x005B: 812, 0x0084: 100, 0x4103: 1}
+        0x005B: 812, 0x0084: 100, 0x4103: 1, 0x414B: 20}
 
 
 @pytest.fixture
@@ -91,6 +91,10 @@ async def test_mirror_relays_cloud_and_keeps_our_reads_local(tmp_path, certs):
         assert polls and all(bytes.fromhex(c)[1] == 0x03 for p in polls for c in p["params"]["cmds"])
         reading = next(r[1] for r in readings if r[1]["source"] == "poll")
         assert reading["grid_voltage"] == 231.5 and reading["grid_power"] == 850 and reading["battery_soc"] == 100
+        # Every tier at once is more than the stick answers in one passthrough (10 frames): split, nothing lost,
+        # also a span read as one block, which has no smaller blocks to fall back to.
+        assert all(len(p["params"]["cmds"]) <= 10 for p in polls)
+        assert reading["operating_mode"] == "UPS" and reading["settings_raw"]["0x414B"] == 20
         ours = {p["params"]["executeId"] for p in polls}
         at_cloud = [m for m in cloud.messages("thing/post") if m.get("method") == stick.METHOD_UP]
         assert not any((m["params"].get("executeId") in ours) for m in at_cloud)
