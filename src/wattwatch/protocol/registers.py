@@ -408,6 +408,25 @@ def decode(words: dict[int, int]) -> dict[str, object]:
     return out
 
 
+# What the inverter runs on. A reading with all of them near 0 V is the answer of an inverter switching
+# off (its last breath, or an upload the stick took then and replays later): nothing real, so it is dropped.
+SOURCE_VOLTAGES = ("grid_voltage", "battery_voltage", "bms_voltage", "pv1_voltage", "pv2_voltage")
+DEAD_VOLTS = 5.0
+
+
+def powered_down(reading: dict[str, object]) -> bool:
+    """True for a reading where grid, battery and PV all read (near) 0 V. A running inverter always has one
+    of them to run on, so such a reading only comes from one shutting down. Needs both the grid and the
+    battery voltage: a partial reading (one block) is never judged."""
+    if reading.get("grid_voltage") is None or reading.get("battery_voltage") is None:
+        return False
+    for key in SOURCE_VOLTAGES:
+        v = reading.get(key)
+        if isinstance(v, int | float) and abs(v) >= DEAD_VOLTS:
+            return False
+    return True
+
+
 # Settings-block addresses that never appear as raw settings: the named ones, the clock and the Wi-Fi state.
 _NOT_RAW_SETTINGS = frozenset({r.address for r in REGISTERS if SETTINGS_RANGE[0] <= r.address < SETTINGS_RANGE[1]}
                               | {s.address for s in ENUM_SETTINGS} | set(range(CLOCK_ADDR, CLOCK_ADDR + 6)))

@@ -82,6 +82,46 @@ cloud does not answer within 5 s, wattwatch answers itself: time sync and "no fi
 registration only with the inverter id the cloud handed out before (cached in `state.json`). It never invents
 an id in `readonly` or `mirror` mode; without a cached one the stick simply asks again.
 
+## 4. Updates without dropping the stick: the edge
+
+Every time wattwatch restarts (an update, a config change), the stick's connection drops and the stick
+connects again. Usually that is harmless, but the stick's firmware can get stuck on it: it then only opens and
+closes HTTPS connections to the vendor every few seconds, sends nothing, and only switching the inverter off
+and on (with its battery) brings it back. Changes on the network side (a DNS block, dropping its HTTPS) do not.
+
+`wattwatch edge` avoids the drop. It is a small process in front of wattwatch that takes the stick's TLS
+connection and keeps the MQTT session (answers the stick's pings, acknowledges its messages) while wattwatch
+restarts. It passes everything between the stick and wattwatch unchanged and never sends anything of its own;
+uploads the stick makes while wattwatch is away are held and handed over when it is back. Readings simply
+pause for the seconds the restart takes. The edge itself rarely changes, so keep it on its own version and
+update it only when its notes in the changelog say so: restarting the edge drops the stick like before.
+
+```yaml
+services:
+  wattwatch-edge:
+    image: wattwatch:local
+    restart: always
+    command: ["edge", "--listen", "0.0.0.0:8883", "--core", "wattwatch:1883",
+              "--cert", "/data/tls/stick.crt", "--key", "/data/tls/stick.key", "--allow-from", "192.168.1.50"]
+    ports: ["8883:8883"]
+    volumes: ["./data/tls:/data/tls:ro"]
+  wattwatch:
+    image: wattwatch:local
+    # no 8883 here: only the edge reaches wattwatch's stick listener, on the compose network
+```
+
+and in wattwatch.toml:
+
+```toml
+[server]
+listen = "0.0.0.0:1883"
+tls = false
+behind_edge = true
+```
+
+wattwatch closing the stick's session on purpose (switching the cloud relay between `off` and a cloud mode
+makes the stick register again) still drops the stick: with `behind_edge` it tells the edge so.
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -91,3 +131,4 @@ an id in `readonly` or `mirror` mode; without a cached one the stick simply asks
 | Connected, no readings | The stick sends nothing until its startup requests are answered; check the log for `answered ... locally` or the cloud state |
 | Readings, but the app shows offline | Cloud mode is `off`, or the cloud relay is down (`cloud_state` entity, `/api/v1/devices`) |
 | The stick goes quiet for hours, then works after a restart | Known stick firmware behaviour (its cloud client hangs); restart the stick |
+| After a wattwatch restart the stick never comes back; it opens and closes HTTPS connections every few seconds | The firmware hang above, set off by the dropped connection: switch the inverter (and its battery) off and on. Run wattwatch behind the edge (section 4) so updates no longer drop the stick |

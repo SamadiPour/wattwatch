@@ -10,6 +10,8 @@ tls = true
 certfile = "./data/tls/stick.crt"   # any certificate works: the stick does not check it (`wattwatch cert`)
 keyfile = "./data/tls/stick.key"
 allow_from = []              # e.g. ["192.168.1.50"]: only the stick's address may connect
+behind_edge = false          # true when the stick comes through `wattwatch edge` (then tls = false, and
+                             # listen on a port only the edge can reach): see docs/stick.md
 
 [cloud]
 mode = "off"                 # off = local only | readonly = the cloud gets the data and may only read |

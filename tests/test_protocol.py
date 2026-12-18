@@ -136,3 +136,15 @@ def test_clock_and_wifi_state_are_not_settings():
     assert r["wifi_status"] == 4
     assert r["settings_raw"] == {"0x4133": 0}
     assert "inverter_clock" not in registers.decode(words | {0x4138: 13})  # not a date: left out
+
+
+def test_powered_down_is_grid_battery_and_pv_all_at_zero():
+    off = {"grid_voltage": 0.0, "battery_voltage": 0.0, "pv1_voltage": 0.0, "load_power": 0, "battery_soc": 0}
+    assert registers.powered_down(off)
+    assert registers.powered_down({**off, "pv1_voltage": 1.2, "bms_voltage": None})  # noise, no source
+    assert not registers.powered_down({**off, "battery_voltage": 51.3})  # on battery
+    assert not registers.powered_down({**off, "grid_voltage": 229.0})  # on the grid, battery off
+    assert not registers.powered_down({**off, "pv1_voltage": 180.0})  # on PV alone
+    assert not registers.powered_down({**off, "bms_voltage": 52.0})
+    assert not registers.powered_down({"grid_voltage": 0.0})  # one block: not judged
+    assert not registers.powered_down({"output_energy_total": 55.6})

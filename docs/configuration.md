@@ -13,6 +13,7 @@ stay out of the file. Unknown settings are an error.
 | | `tls` | `true` | `false` only for testing with a simulated stick |
 | | `certfile`, `keyfile` | | Any certificate: the stick does not check it. `wattwatch run` creates a self-signed one if the files do not exist |
 | | `allow_from` | `[]` | IPs or CIDRs that may connect; empty = anyone. Set it to the stick's address |
+| | `behind_edge` | `false` | The stick comes through `wattwatch edge`, which keeps its connection open across restarts ([stick.md](stick.md#4-updates-without-dropping-the-stick-the-edge)). Then `tls = false` and a `listen` only the edge can reach |
 | `[cloud]` | `mode` | `off` | `off`, `readonly` or `mirror` ([docs/stick.md](stick.md#3-cloud-relay-off-read-only-or-mirror)) |
 | | `host`, `port` | `iot-broker-eur.ifpserver.com`, `8883` | The stick's broker (EU region) |
 | | `resolver` | | A DNS server to ask directly for the real broker, when your override is not scoped to the stick |

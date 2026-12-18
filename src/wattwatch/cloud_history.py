@@ -34,6 +34,8 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .protocol import registers
+
 DEFAULT_HOST = "https://solar-eur.maxhub.com"
 API = "/apis/common/proxy/sysApiCommon"
 
@@ -132,6 +134,8 @@ def parse_day(series: list[dict[str, Any]], tz: dt.tzinfo) -> list[dict[str, Any
             local = dt.datetime.strptime(stamp.strip()[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
         except ValueError:
             continue
+        if registers.powered_down(rows[stamp]):
+            continue  # the inverter switching off: grid, battery and PV all at 0 V
         out.append({"ts": local.timestamp(), "source": "cloud", **rows[stamp]})
     return out
 

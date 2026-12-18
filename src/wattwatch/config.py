@@ -39,6 +39,7 @@ class Server:
     certfile: str = ""
     keyfile: str = ""
     allow_from: list[str] = field(default_factory=list)
+    behind_edge: bool = False  # the stick reaches this server through `wattwatch edge`
 
 
 @dataclass(slots=True)

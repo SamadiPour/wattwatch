@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+- `wattwatch edge`: keeps the stick's connection open while wattwatch restarts. Some stick firmware gets stuck
+  when its connection drops (it then only opens and closes HTTPS connections to the vendor until the inverter
+  is switched off and on), and every update dropped it. The edge sits in front of wattwatch, runs the stick's
+  MQTT session itself, passes every message on unchanged and holds the stick's uploads while wattwatch is away;
+  wattwatch gets the stick's CONNECT and SUBSCRIBEs again when it is back. It never sends anything of its own.
+  New `[server] behind_edge`: wattwatch then tells the edge when it drops the stick on purpose.
+  See docs/stick.md, section 4.
+- Fix: a reading of the inverter switching off (grid, battery and PV all at 0 V, SOC 0, "BMS lost") became
+  the current state and a history row, and pulled the day's lowest SOC and the charts to 0. Such readings are
+  dropped now, live, replayed and imported from the cloud (`readings_dropped` in the status).
 
 - Fix: the stick answers only the first 10 frames of one passthrough and drops the rest silently. The first poll
   after a start reads every tier at once (12-13 frames), so the end of it was lost: spans with smaller blocks to

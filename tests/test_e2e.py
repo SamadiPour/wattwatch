@@ -354,3 +354,31 @@ async def test_replayed_uploads_become_history_not_the_current_state(tmp_path, c
     finally:
         await dev.close()
         await app.stop()
+
+
+async def test_readings_of_an_inverter_switching_off_are_dropped(tmp_path, certs):
+    """While the inverter shuts down it answers zeros everywhere (grid, battery and PV at 0 V, SOC 0): such a
+    reading is neither the current state nor history, live or replayed."""
+    import datetime as dt
+
+    app, readings = await start(make_cfg(tmp_path, certs, "off", 1, interval=30))
+    bank = RegisterBank({**BANK, 0x0080: 512})
+    dev = FakeStick(app.server.port, bank)
+    await dev.start()
+    try:
+        await wait_for(lambda: readings and app.links[STICK_ID].clock_offset is not None)
+        runner = app.runners["inverter"]
+        good = dict(runner.reading)
+        zeros = RegisterBank({0x0050: 0, 0x0080: 0, 0x0084: 0})
+        dev.bank = zeros
+        await dev.upload([(0x0050, 0x0E), (0x0080, 0x10)])
+        await dev.upload([(0x0050, 0x0E), (0x0080, 0x10)], taken=dt.datetime.now() - dt.timedelta(minutes=20))
+        await wait_for(lambda: runner.readings_dropped == 2)
+        assert runner.reading == good and len(readings) == 1
+        assert app.status(runner)["readings_dropped"] == 2
+        await app.db.flush()
+        rows = await app.db.query("SELECT source FROM samples")
+        assert [r["source"] for r in rows] == ["poll"]
+    finally:
+        await dev.close()
+        await app.stop()

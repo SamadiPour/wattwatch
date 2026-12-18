@@ -45,6 +45,7 @@ class ServerSettings:
     keyfile: str | None = None
     tls: bool = True
     allow_from: list[str] = field(default_factory=list)  # empty = anyone; else IPs or CIDRs
+    behind_edge: bool = False  # the stick comes through `wattwatch edge` (transports/edge.py)
 
 
 LinkResolver = Callable[[str, str], StickLink | None]  # (stick id, peer address) -> link
@@ -174,13 +175,21 @@ class StickSession:
         elif ptype == m.PINGREQ:
             await self.send(b"\xd0\x00")
 
+    def drop(self) -> None:
+        """Close the stick's connection on purpose. Behind the edge, say so first (DISCONNECT): a plain close
+        is what a restart looks like, and the edge would keep holding the stick."""
+        if self.server.settings.behind_edge:
+            with contextlib.suppress(Exception):
+                self.writer.write(b"\xe0\x00")
+        self.writer.close()
+
     def _mode_changed(self) -> None:
         """Start or stop the cloud relay. When that changes whether the cloud is involved at all, make the
         stick reconnect, so its next registration goes through the path that now applies."""
         had = self.relay is not None
         self.update_relay()
         if had != (self.relay is not None):
-            self.writer.close()
+            self.drop()
 
     async def _cleanup(self) -> None:
         if self.relay:
@@ -256,7 +265,7 @@ class StickServer:
         s = self.sessions.get(client_id)
         if s is None:
             return False
-        s.writer.close()
+        s.drop()
         return True
 
     async def close(self) -> None:

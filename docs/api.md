@@ -31,7 +31,7 @@ Status example:
 ```json
 {"device": "inverter", "stick_connected": true, "cloud_mode": "readonly",
  "cloud": {"state": "connected", "error": null, "host": "iot-broker-eur.ifpserver.com"},
- "reading_age": 4.2, "polls_ok": 120, "polls_failed": 0, "stick_signal": -60,
+ "reading_age": 4.2, "polls_ok": 120, "polls_failed": 0, "readings_dropped": 0, "stick_signal": -60,
  "to_cloud": 25, "from_cloud": 3, "dropped": 0, "kept_local": 120, "local_replies": 0}
 ```
 

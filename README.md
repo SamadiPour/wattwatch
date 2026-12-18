@@ -31,6 +31,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Cloud history** | `wattwatch import-cloud` fills the database with the vendor cloud's history from before wattwatch was set up |
 | **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, InfluxDB 1/2, Prometheus `/metrics`, REST API + Server-Sent Events; outputs switch on and off at runtime |
 | **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands, and rules like `battery_soc < 30 and grid_voltage < 90` held for `5m` (built-in ones for low battery, overload and heat) → Telegram, ntfy, webhook |
+| **Updates** | `wattwatch edge` holds the stick's connection while wattwatch restarts, so an update never makes the stick reconnect (some stick firmware hangs on that) |
 | **Safety** | Read-only by construction: no write code anywhere, a guard on every frame wattwatch sends, tested |
 | **Footprint** | Pure Python standard library; runs on a Raspberry Pi, a NAS or in Docker |
 

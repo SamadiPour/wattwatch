@@ -1,6 +1,19 @@
 # wattwatch in Docker. Put wattwatch.toml (start from wattwatch.toml.example) in ./data.
 # The stick must reach port 8883 of this host: see docs/stick.md for the DNS override.
+# To update wattwatch without the stick reconnecting, put `wattwatch edge` in front of it (docs/stick.md,
+# section 4): uncomment wattwatch-edge, move the 8883 port to it, and set [server] listen = "0.0.0.0:1883",
+# tls = false, behind_edge = true.
 services:
+  # wattwatch-edge:
+  #   image: wattwatch:local
+  #   container_name: wattwatch-edge
+  #   restart: always
+  #   command: ["edge", "--listen", "0.0.0.0:8883", "--core", "wattwatch:1883",
+  #             "--cert", "/data/tls/stick.crt", "--key", "/data/tls/stick.key"]
+  #   ports:
+  #     - "8883:8883"
+  #   volumes:
+  #     - ./data/tls:/data/tls:ro
   wattwatch:
     build:
       context: ../..

@@ -36,6 +36,7 @@ class DeviceRunner:
         self.last_reading: float | None = None  # wall clock
         self.polls_ok = 0
         self.polls_failed = 0
+        self.readings_dropped = 0  # readings of the inverter switching off, see registers.powered_down
         self.span_failures: dict[tuple[int, int], int] = {}
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
@@ -61,6 +62,9 @@ class DeviceRunner:
         return None if self.last_reading is None else max(0.0, time.time() - self.last_reading)
 
     def on_words(self, words: dict[int, int], source: str) -> None:
+        if registers.powered_down(registers.decode(words)):
+            self._dropped(source, time.time())
+            return
         self.words.update(words)
         now = time.time()
         self.word_meta.update(dict.fromkeys(words, (now, source)))
@@ -68,8 +72,18 @@ class DeviceRunner:
 
     def on_history(self, words: dict[int, int], taken: float) -> None:
         """A replayed upload: a reading of its own, at the time it was taken; the current state stays."""
-        reading: dict[str, Any] = {"ts": round(taken, 1), "source": "replay", **registers.decode(words)}
+        decoded = registers.decode(words)
+        if registers.powered_down(decoded):
+            self._dropped("replay", taken)
+            return
+        reading: dict[str, Any] = {"ts": round(taken, 1), "source": "replay", **decoded}
         self.app.bus.publish("backfill", (self.id, reading))
+
+    def _dropped(self, source: str, taken: float) -> None:
+        """A reading of an inverter switching off (grid, battery and PV all at 0 V): never stored or shown."""
+        self.readings_dropped += 1
+        log.info("%s: dropped a %s reading from %s with grid, battery and PV at 0 V (the inverter switching off)",
+                 self.id, source, time.strftime("%H:%M:%S", time.localtime(taken)))
 
     def _emit(self, source: str) -> None:
         reading: dict[str, Any] = {"ts": round(time.time(), 1), "source": source, **registers.decode(self.words)}

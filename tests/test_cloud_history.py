@@ -181,3 +181,12 @@ def test_bad_login_and_saved_json(tmp_path, cloud, monkeypatch, capsys):
     saved.write_text(json.dumps({"code": "000200", "data": DAY}), encoding="utf-8")
     assert main(["import-cloud", "-c", str(cfg), "--json", str(saved), "--tz", "Asia/Tehran"]) == 0
     assert "imported 2 reading(s)" in capsys.readouterr().out
+
+
+def test_parse_day_skips_the_inverter_switching_off():
+    def series(name, a, b):
+        return {"name": name, "timeValues": [{"2026-12-18 19:45:00": a}, {"2026-12-18 19:50:02": b}]}
+
+    rows = ch.parse_day([series("Grid voltage", "0", "0"), series("Battery voltage", "51.2", "0"),
+                         series("Battery capacity(Percentage)", "78", "0")], ZoneInfo("UTC"))
+    assert [(r["battery_voltage"], r["battery_soc"]) for r in rows] == [(51.2, 78)]

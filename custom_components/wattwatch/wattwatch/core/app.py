@@ -39,7 +39,7 @@ class App:
         host, port = split_listen(cfg.server.listen, 8883)
         self.server = StickServer(
             ServerSettings(host, port, cfg.server.certfile or None, cfg.server.keyfile or None, cfg.server.tls,
-                           list(cfg.server.allow_from)),
+                           list(cfg.server.allow_from), cfg.server.behind_edge),
             self._resolve_link,
             cloud=CloudSettings(cfg.cloud.host, cfg.cloud.port, cfg.cloud.resolver or None, cfg.cloud.verify_tls),
             on_relay=lambda stick_id, _state: self._relay_changed(stick_id))
@@ -124,6 +124,7 @@ class App:
             "reading_age": None if age is None else round(age, 1),
             "last_source": (runner.reading or {}).get("source"),
             "polls_ok": runner.polls_ok, "polls_failed": runner.polls_failed,
+            "readings_dropped": runner.readings_dropped,
             "stick_signal": st.get("signalStrength"), "stick_upload_minutes": st.get("dataUploadCycle"),
             "stick_clock_offset": None if link.clock_offset is None else round(link.clock_offset, 1),
             **{k: v for k, v in link.stats.items()},

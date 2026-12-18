@@ -112,6 +112,36 @@ def cmd_listen(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_edge(args: argparse.Namespace) -> int:
+    from ..transports.edge import Edge, EdgeSettings
+    _logging(args.log_level or "info")
+    host, port = config.split_listen(args.listen, 8883)
+    core_host, core_port = config.split_listen(args.core, 1883)
+    if not args.plain:
+        if not (args.cert and args.key):
+            print("the edge needs --cert and --key (the stick speaks TLS; make them with `wattwatch cert`)",
+                  file=sys.stderr)
+            return 1
+        ensure_cert(args.cert, args.key)
+    edge = Edge(EdgeSettings(host, port, core_host, core_port, args.cert, args.key, not args.plain,
+                             list(args.allow_from or [])))
+
+    async def serve() -> None:
+        loop = asyncio.get_running_loop()
+        stop = asyncio.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, stop.set)
+        await edge.start()
+        try:
+            await stop.wait()
+        finally:
+            await edge.close()
+
+    asyncio.run(serve())
+    return 0
+
+
 def cmd_cert(args: argparse.Namespace) -> int:
     openssl = shutil.which("openssl")
     if not openssl:
@@ -440,6 +470,18 @@ def main(argv: list[str] | None = None) -> int:
     li.add_argument("--traffic", action="store_true", help="print every MQTT message")
     li.add_argument("--log-level")
     li.set_defaults(func=cmd_listen)
+
+    ed = sub.add_parser("edge", help="hold the stick's connection in front of wattwatch, across its restarts")
+    ed.add_argument("--listen", default="0.0.0.0:8883", help="where the stick connects (default %(default)s)")
+    ed.add_argument("--core", default="127.0.0.1:1883",
+                    help="wattwatch's plain [server] listener, behind_edge = true (default %(default)s)")
+    ed.add_argument("--cert")
+    ed.add_argument("--key")
+    ed.add_argument("--plain", action="store_true", help="no TLS (testing only; the real stick uses TLS)")
+    ed.add_argument("--allow-from", action="append", metavar="IP_OR_CIDR",
+                    help="only these addresses may connect (repeatable; default anyone)")
+    ed.add_argument("--log-level")
+    ed.set_defaults(func=cmd_edge)
 
     c = sub.add_parser("cert", help="make a self-signed certificate for the stick listener")
     c.add_argument("dir")
