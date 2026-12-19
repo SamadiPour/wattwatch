@@ -1316,6 +1316,14 @@ function tileList(label, pairs, cls = '') {
   return h('div', {class: `tile ${cls}`}, h('div', {class: 'tile-label'}, label),
     h('dl', {class: 'mini-kv'}, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
 }
+/** ` · CV 58.4 V · float 54.0 V` from the reading, else the last stored settings; '' when neither is known. */
+function setpointWords(r) {
+  const known = SETPOINTS.get(r.device_id) || {};
+  const cv = isNum(r.constant_charge_voltage) ? r.constant_charge_voltage : known.constant_charge_voltage;
+  const fl = isNum(r.float_charge_voltage) ? r.float_charge_voltage : known.float_charge_voltage;
+  return isNum(cv) || isNum(fl) ? ` · CV ${fmtU(cv, 1, 'V')} · float ${fmtU(fl, 1, 'V')}` : '';
+}
+
 function socTile(r) {
   const soc = r.battery_soc, rad = 34, circ = 2 * Math.PI * rad, p = clamp(soc ?? 0, 0, 100);
   const cls = !isNum(soc) ? '' : soc < 20 ? 'crit' : soc < 40 ? 'warn' : 'good';
@@ -1326,7 +1334,8 @@ function socTile(r) {
   const b = r.battery_power;
   return h('div', {class: 'tile tile-soc'}, ring, h('div', null, h('div', {class: 'tile-label'}, 'Battery'),
     h('div', {class: `tile-sub level-word ${isNum(b) && b <= -ACTIVE_W ? 'ok-text' : isNum(b) && b >= ACTIVE_W ? 'warn-text' : ''}`}, cap(battWords(b))),
-    h('div', {class: 'tile-sub'}, `${fmtU(r.battery_voltage, 1, 'V')} · ${fmtU(isNum(r.battery_current) ? Math.abs(r.battery_current) : null, 1, 'A')}`),
+    h('div', {class: 'tile-sub', title: 'Battery voltage and current; CV and float are the inverter\'s charge voltage settings'},
+      `${fmtU(r.battery_voltage, 1, 'V')} · ${fmtU(isNum(r.battery_current) ? Math.abs(r.battery_current) : null, 1, 'A')}${setpointWords(r)}`),
     h('div', {class: 'tile-sub'}, isNum(r.bms_soc) || isNum(r.bms_temperature) ? `BMS ${fmtU(r.bms_soc, 0, '%')} · ${fmtU(r.bms_temperature, 1, '°C')}` : null),
     h('div', {class: 'tile-sub', title: 'The current the battery\'s BMS allows right now'}, isNum(r.bms_charge_current_limit) ? `Limits: charge ${fmtU(r.bms_charge_current_limit, 0, 'A')} · discharge ${fmtU(r.bms_discharge_current_limit, 0, 'A')}` : null)));
 }
@@ -1396,7 +1405,7 @@ function battEstimate(r, known) {
 /** The power-flow diagram: grid, solar (if any), battery and load around the inverter. Returns update(reading). */
 function powerFlow(host) {
   const nodes = {}, lines = {}, text = {};
-  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 271', role: 'img', 'aria-label': 'Power flow'});
+  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 254', role: 'img', 'aria-label': 'Power flow'});
   for (const k of ['pv', 'grid', 'load', 'batt']) {
     svg.append(s('path', {class: 'flow-track', d: FLOW_LINES[k]}), lines[k] = s('path', {class: `flow-line line-${k}`, d: FLOW_LINES[k]}));
   }
@@ -1410,10 +1419,9 @@ function powerFlow(host) {
       val: s('text', {x, y: y + 21, 'text-anchor': anchor, class: 'f-val'}, DASH),
       sub: s('text', {x, y: y + 38, 'text-anchor': anchor, class: 'f-sub'}, '')};
     svg.append(text[k].name, text[k].val, text[k].sub);
-    if (k === 'batt') { // the charge setpoints under the battery: what it charges to (CV) and holds at (float)
+    if (k === 'batt') { // time to full or empty at the present rate
       text[k].sub2 = s('text', {x, y: y + 55, 'text-anchor': anchor, class: 'f-sub'}, '');
-      text[k].sub3 = s('text', {x, y: y + 72, 'text-anchor': anchor, class: 'f-sub'}, '');
-      svg.append(text[k].sub2, text[k].sub3);
+      svg.append(text[k].sub2);
     }
   };
   label('grid', 62, 198, 'middle', 'GRID');
@@ -1436,12 +1444,12 @@ function powerFlow(host) {
   };
   return function update(r) {
     const pv = hasPV(r);
-    svg.setAttribute('viewBox', pv ? '0 8 420 358' : '0 95 420 271');
+    svg.setAttribute('viewBox', pv ? '0 8 420 341' : '0 95 420 254');
     for (const k of ['pv']) { nodes[k].style.display = lines[k].style.display = pv ? '' : 'none'; for (const t of Object.values(text.pv)) t.style.display = pv ? '' : 'none'; }
     svg.querySelectorAll('.flow-track')[0].style.display = pv ? '' : 'none';
     if (!r) {
       for (const k of ['grid', 'load', 'batt', 'pv']) { set(k, DASH); line(k, 0, 0); }
-      text.batt.sub2.textContent = text.batt.sub3.textContent = ''; note.textContent = 'No reading yet.'; return;
+      text.batt.sub2.textContent = ''; note.textContent = 'No reading yet.'; return;
     }
     const g = r.grid_power, down = gridDown(r);
     set('grid', down ? 'No grid' : absW(g), down ? `${fmtU(r.grid_voltage, 0, 'V')}` : `${fmtU(r.grid_voltage, 1, 'V')} · ${fmtU(r.grid_frequency, 1, 'Hz')}`);
@@ -1452,11 +1460,7 @@ function powerFlow(host) {
     const b = r.battery_power;
     const amps = isNum(r.battery_current) && isNum(b) && Math.abs(b) >= ACTIVE_W ? ` · ${fmtU(Math.abs(r.battery_current), 1, 'A')}` : '';
     set('batt', `${fmt(r.battery_soc, 0)} %`, `${fmtU(r.battery_voltage, 1, 'V')}${amps} · ${battWords(b)}`);
-    const known = SETPOINTS.get(r.device_id) || {};
-    const cv = isNum(r.constant_charge_voltage) ? r.constant_charge_voltage : known.constant_charge_voltage;
-    const fl = isNum(r.float_charge_voltage) ? r.float_charge_voltage : known.float_charge_voltage;
-    text.batt.sub2.textContent = isNum(cv) || isNum(fl) ? `CV ${fmtU(cv, 1, 'V')} · float ${fmtU(fl, 1, 'V')}` : '';
-    text.batt.sub3.textContent = battEstimate(r, known);
+    text.batt.sub2.textContent = battEstimate(r, SETPOINTS.get(r.device_id) || {});
     line('batt', b, isNum(b) ? (b > 0 ? -1 : 1) : 0, isNum(b) && b > 0 ? 'is-discharging' : 'is-charging');
     nodes.batt.classList.toggle('is-charging', isNum(b) && b <= -ACTIVE_W);
     nodes.batt.classList.toggle('is-discharging', isNum(b) && b >= ACTIVE_W);
@@ -1552,7 +1556,7 @@ function overviewView(main) {
     card({title: 'Recent events', actions: h('a', {href: `#/events/${id}`, class: 'link'}, 'All events')}, evList));
 
   const updateFlow = powerFlow(flowHost);
-  const remember = (vals) => { SETPOINTS.set(d.id, {...(SETPOINTS.get(d.id) || {}), ...vals}); updateFlow(reading); };
+  const remember = (vals) => { SETPOINTS.set(d.id, {...(SETPOINTS.get(d.id) || {}), ...vals}); render(); };
   api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => { if (c?.latest?.data) remember(c.latest.data); }).catch(() => {});
   api(`/devices/${id}/history?fields=bms_full_capacity&hours=720&points=30`, {quiet: true}).then((hist) => {
     const last = (hist?.rows || []).filter((row) => isNum(row.bms_full_capacity)).pop();

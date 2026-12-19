@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8
+
+- Dashboard: the CV and float setpoints moved from the power flow to the Battery card, on its voltage line
+  (`53.8 V · 12.9 A · CV 58.4 V · float 54.0 V`); the power flow's battery keeps the time to full or empty as its
+  third line. The edge is unchanged.
+
 ## 0.4.7
 
 - Fix: the power flow's `CV · float` line was missing when the current reading carried no settings (they are in a
