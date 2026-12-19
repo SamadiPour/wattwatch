@@ -1,3 +1,3 @@
 """wattwatch: local, read-only monitoring for WattSeek inverters through their built-in Wi-Fi stick."""
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"

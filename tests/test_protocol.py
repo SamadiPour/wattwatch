@@ -168,3 +168,19 @@ def test_no_read_is_longer_than_the_cloud_ever_reads():
     for plan in registers.TIERS.values():
         for span, members in plan:
             assert all(n <= MAX_REGS_PER_READ for _, n in members), (hex(span[0]), members)
+
+
+def test_member_blocks_cover_everything_their_span_decodes():
+    """Spans over 16 registers are read as their member blocks only, so nothing decoded may sit in a gap."""
+    specs = [a for a, _ in registers.FAULT_SPEC] + [a for a, _ in getattr(registers, "ALARM_SPEC", ())]
+    for plan in registers.TIERS.values():
+        for (start, count), members in plan:
+            def covered(a, members=members):
+                return any(s <= a < s + n for s, n in members)
+            for reg in registers.REGISTERS:
+                words = [reg.address] + ([reg.address + 1] if reg.words == 2 else [])
+                if all(start <= w < start + count for w in words):
+                    assert all(covered(w) for w in words), (reg.key, hex(reg.address))
+            for a in [registers.STATE_ADDR, registers.CHARGE_STAGE_ADDR, *specs]:
+                if start <= a < start + count:
+                    assert covered(a), hex(a)

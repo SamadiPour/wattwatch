@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Fix: with reads capped at 16 registers (0.5.0) the BMS communication status, fault and alarm words of the main
+  block (0x008F, 0x0091, 0x0092) were no longer read every poll: they sat in a gap of the 0x0042 span that no
+  member block covered. The block 0x008F+4 is read again (8 reads a poll). A test now checks that member blocks
+  cover everything their span decodes. The edge is unchanged.
+
 ## 0.5.0
 
 - wattwatch now talks to the stick the way the vendor cloud does (found by comparing the stored raw messages):
