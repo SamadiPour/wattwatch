@@ -243,6 +243,12 @@ class MqttClient:
         self._pid = self._pid % 65535 + 1
         return self._pid
 
+    def _ack(self, data: bytes) -> None:
+        """An acknowledgement from inside the read loop: written without waiting for the buffer to drain, so the
+        read loop never stops reading because of its own reply (both peers doing that can stall each other)."""
+        if self._writer and not self._writer.is_closing():
+            self._writer.write(data)
+
     async def _send(self, data: bytes) -> None:
         if not self._writer or self._writer.is_closing():
             raise MqttError("not connected")
@@ -284,9 +290,9 @@ class MqttClient:
                 if ptype == PUBLISH:
                     topic, payload, qos, pid, _ = parse_publish(flags, body)
                     if qos == 1 and pid:
-                        await self._send(packet(PUBACK, 0, pid))
+                        self._ack(packet(PUBACK, 0, pid))
                     elif qos == 2 and pid:
-                        await self._send(packet(PUBREC, 0, pid))
+                        self._ack(packet(PUBREC, 0, pid))
                     if self.on_message:
                         try:
                             r = self.on_message(topic, payload)
@@ -299,7 +305,7 @@ class MqttClient:
                     if fut and not fut.done():
                         fut.set_result(body)
                 elif ptype == PUBREL:
-                    await self._send(packet(PUBCOMP, 0, body[0:2]))
+                    self._ack(packet(PUBCOMP, 0, body[0:2]))
         except asyncio.IncompleteReadError:
             self.close_reason = self.close_reason or "closed by the server"
         except ConnectionResetError:

@@ -90,6 +90,12 @@ class StickSession:
             self.writer.write(data)
             await self.writer.drain()
 
+    def _ack(self, data: bytes) -> None:
+        """A reply from inside the read loop, written without waiting for the buffer to drain: the read loop
+        must keep reading (the stick's own acks to our QoS 1 messages arrive on it)."""
+        if not self.writer.is_closing():
+            self.writer.write(data)
+
     async def publish(self, suffix: str, payload: bytes) -> None:
         if not self.prefix:
             raise ConnectionError("the stick's topics are not known yet")
@@ -163,22 +169,22 @@ class StickSession:
         elif ptype == m.PUBLISH:
             topic, payload, qos, packet_id, _ = m.parse_publish(flags, body)
             if qos == 1 and packet_id:
-                await self.send(m.packet(m.PUBACK, 0, packet_id))
+                self._ack(m.packet(m.PUBACK, 0, packet_id))
             elif qos == 2 and packet_id:
-                await self.send(m.packet(m.PUBREC, 0, packet_id))
+                self._ack(m.packet(m.PUBREC, 0, packet_id))
             self.server.traffic("up", self.client_id, topic, payload)
             self._learn_prefix(topic)
             st = stick.split_topic(topic)
             if self.link and st:
                 await self.link.on_uplink(st[1], payload)
         elif ptype == m.PUBREL:
-            await self.send(m.packet(m.PUBCOMP, 0, body[0:2]))
+            self._ack(m.packet(m.PUBCOMP, 0, body[0:2]))
         elif ptype == m.UNSUBSCRIBE:
-            await self.send(m.packet(m.UNSUBACK, 0, body[0:2]))
+            self._ack(m.packet(m.UNSUBACK, 0, body[0:2]))
         elif ptype in (m.PUBACK, m.PUBREC, m.PUBCOMP):
             pass  # the stick acknowledging what wattwatch sent it with QoS 1
         elif ptype == m.PINGREQ:
-            await self.send(b"\xd0\x00")
+            self._ack(b"\xd0\x00")
 
     def drop(self) -> None:
         """Close the stick's connection on purpose. Behind the edge, say so first (DISCONNECT): a plain close

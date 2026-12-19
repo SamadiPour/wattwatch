@@ -9,6 +9,9 @@
     long reads the stick froze after 20-57 of them, as an answer overflowing a buffer sized for 16 would;
   - every message to the stick is published with QoS 1, as the vendor's broker does (wattwatch used QoS 0, for
     the cloud's messages it passes on too). The stick's acknowledgements need no handling.
+- The MQTT client and the stick server write acknowledgements from inside their read loops without waiting for
+  the send buffer to drain, so a read loop never stops reading because of its own reply (with QoS 1 both peers
+  acknowledge each other, and on Python 3.11's TLS two loops waiting on each other could stall).
 - The edge is unchanged (it already passes QoS 1 messages and their acknowledgements through).
 
 ## 0.4.9
