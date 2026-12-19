@@ -1379,7 +1379,7 @@ const FLOW_LINES = {pv: 'M210 70V122', grid: 'M90 150H182', load: 'M238 150H330'
 /** The power-flow diagram: grid, solar (if any), battery and load around the inverter. Returns update(reading). */
 function powerFlow(host) {
   const nodes = {}, lines = {}, text = {};
-  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 237', role: 'img', 'aria-label': 'Power flow'});
+  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 254', role: 'img', 'aria-label': 'Power flow'});
   for (const k of ['pv', 'grid', 'load', 'batt']) {
     svg.append(s('path', {class: 'flow-track', d: FLOW_LINES[k]}), lines[k] = s('path', {class: `flow-line line-${k}`, d: FLOW_LINES[k]}));
   }
@@ -1393,6 +1393,10 @@ function powerFlow(host) {
       val: s('text', {x, y: y + 21, 'text-anchor': anchor, class: 'f-val'}, DASH),
       sub: s('text', {x, y: y + 38, 'text-anchor': anchor, class: 'f-sub'}, '')};
     svg.append(text[k].name, text[k].val, text[k].sub);
+    if (k === 'batt') { // the charge setpoints under the battery: what it charges to (CV) and holds at (float)
+      text[k].sub2 = s('text', {x, y: y + 55, 'text-anchor': anchor, class: 'f-sub'}, '');
+      svg.append(text[k].sub2);
+    }
   };
   label('grid', 62, 198, 'middle', 'GRID');
   label('load', 358, 198, 'middle', 'LOAD');
@@ -1414,10 +1418,13 @@ function powerFlow(host) {
   };
   return function update(r) {
     const pv = hasPV(r);
-    svg.setAttribute('viewBox', pv ? '0 8 420 324' : '0 95 420 237');
+    svg.setAttribute('viewBox', pv ? '0 8 420 341' : '0 95 420 254');
     for (const k of ['pv']) { nodes[k].style.display = lines[k].style.display = pv ? '' : 'none'; for (const t of Object.values(text.pv)) t.style.display = pv ? '' : 'none'; }
     svg.querySelectorAll('.flow-track')[0].style.display = pv ? '' : 'none';
-    if (!r) { for (const k of ['grid', 'load', 'batt', 'pv']) { set(k, DASH); line(k, 0, 0); } note.textContent = 'No reading yet.'; return; }
+    if (!r) {
+      for (const k of ['grid', 'load', 'batt', 'pv']) { set(k, DASH); line(k, 0, 0); }
+      text.batt.sub2.textContent = ''; note.textContent = 'No reading yet.'; return;
+    }
     const g = r.grid_power, down = gridDown(r);
     set('grid', down ? 'No grid' : absW(g), down ? `${fmtU(r.grid_voltage, 0, 'V')}` : `${fmtU(r.grid_voltage, 1, 'V')} · ${fmtU(r.grid_frequency, 1, 'Hz')}`);
     nodes.grid.classList.toggle('node-off', down);
@@ -1425,7 +1432,10 @@ function powerFlow(host) {
     set('load', absW(r.load_power), `${fmtU(r.load_percentage, 0, '%')} of rated`);
     line('load', r.load_power, 1);
     const b = r.battery_power;
-    set('batt', `${fmt(r.battery_soc, 0)} %`, `${fmtU(r.battery_voltage, 1, 'V')} · ${battWords(b)}`);
+    const amps = isNum(r.battery_current) && isNum(b) && Math.abs(b) >= ACTIVE_W ? ` · ${fmtU(Math.abs(r.battery_current), 1, 'A')}` : '';
+    set('batt', `${fmt(r.battery_soc, 0)} %`, `${fmtU(r.battery_voltage, 1, 'V')}${amps} · ${battWords(b)}`);
+    const cv = r.constant_charge_voltage, fl = r.float_charge_voltage;
+    text.batt.sub2.textContent = isNum(cv) || isNum(fl) ? `CV ${fmtU(cv, 1, 'V')} · float ${fmtU(fl, 1, 'V')}` : '';
     line('batt', b, isNum(b) ? (b > 0 ? -1 : 1) : 0, isNum(b) && b > 0 ? 'is-discharging' : 'is-charging');
     nodes.batt.classList.toggle('is-charging', isNum(b) && b <= -ACTIVE_W);
     nodes.batt.classList.toggle('is-discharging', isNum(b) && b >= ACTIVE_W);

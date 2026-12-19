@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.6
+
+- Dashboard: the power flow's battery shows the current while it charges or discharges
+  (`53.4 V · 20.1 A · charging 1.05 kW`) and, on a line of its own, the charge setpoints
+  (`CV 58.4 V · float 54.0 V`). The edge is unchanged.
+
 ## 0.4.5
 
 - Fix: the cloud relay did not notice a connection that had silently stopped carrying packets, and kept it
