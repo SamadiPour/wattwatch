@@ -209,3 +209,24 @@ async def test_a_restart_registers_the_inverter_with_the_cloud_again(tmp_path, m
         await app.stop()
         await edge.close()
         await cloud.close()
+
+
+async def test_the_stick_gets_its_acks_after_a_broker_like_delay(tmp_path):
+    """The stick's publishes are acknowledged after ~100 ms, as the vendor's broker answers, not within 1-3 ms."""
+    import time as _time
+
+    from wattwatch.transports import mqtt as mq
+    core_port = free_port()
+    edge = await start_edge(tmp_path, core_port)
+    app, _ = await start_core(tmp_path, core_port)
+    dev = FakeStick(edge.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        t = _time.monotonic()
+        await dev.up({"method": stick.METHOD_UP, "params": {"content": []}})  # QoS 1: returns on the PUBACK
+        took = _time.monotonic() - t
+        assert mq.STICK_ACK_DELAY * 0.8 <= took < 2
+    finally:
+        await dev.close()
+        await app.stop()
+        await edge.close()

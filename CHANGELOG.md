@@ -12,7 +12,11 @@
 - The MQTT client and the stick server write acknowledgements from inside their read loops without waiting for
   the send buffer to drain, so a read loop never stops reading because of its own reply (with QoS 1 both peers
   acknowledge each other, and on Python 3.11's TLS two loops waiting on each other could stall).
-- The edge is unchanged (it already passes QoS 1 messages and their acknowledgements through).
+- The stick's own publishes are acknowledged after ~100 ms (`STICK_ACK_DELAY`), as the vendor's broker answers
+  from the EU, by the edge and by the stick server. The stick handles a request start to finish inside its MQTT
+  loop and acknowledges the request only after its answer is acknowledged; the 1-3 ms LAN acknowledgement went
+  with that loop getting stuck in the handler.
+- **The edge changed** (the acknowledgement delay): move its pin; restarting it drops the stick once.
 
 ## 0.4.9
 

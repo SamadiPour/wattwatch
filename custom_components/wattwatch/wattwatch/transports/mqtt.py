@@ -21,6 +21,11 @@ log = logging.getLogger(__name__)
 CONNECT, CONNACK, PUBLISH, PUBACK, PUBREC, PUBREL, PUBCOMP = 1, 2, 3, 4, 5, 6, 7
 SUBSCRIBE, SUBACK, UNSUBSCRIBE, UNSUBACK, PINGREQ, PINGRESP, DISCONNECT = 8, 9, 10, 11, 12, 13, 14
 MAX_PACKET = 256 * 1024
+# How long the stick waits for the acknowledgement of what it publishes, as the vendor's broker answers (~100 ms
+# from the EU). The stick handles a request start to finish inside its MQTT loop and acknowledges the request only
+# after its answer is acknowledged; an acknowledgement within 1-3 ms on the LAN went with the loop getting stuck in
+# that handler (2026-12-19). Used by the stick server and the edge for the stick's own publishes.
+STICK_ACK_DELAY = 0.1
 
 
 class MqttError(Exception):

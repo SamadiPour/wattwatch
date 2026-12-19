@@ -168,10 +168,9 @@ class StickSession:
             await self.send(m.packet(m.SUBACK, 0, pid + bytes(min(q, 1) for _, q in topics)))
         elif ptype == m.PUBLISH:
             topic, payload, qos, packet_id, _ = m.parse_publish(flags, body)
-            if qos == 1 and packet_id:
-                self._ack(m.packet(m.PUBACK, 0, packet_id))
-            elif qos == 2 and packet_id:
-                self._ack(m.packet(m.PUBREC, 0, packet_id))
+            if qos and packet_id:  # acknowledged after m.STICK_ACK_DELAY, as the vendor's broker does
+                ack = m.packet(m.PUBACK if qos == 1 else m.PUBREC, 0, packet_id)
+                asyncio.get_running_loop().call_later(m.STICK_ACK_DELAY, self._ack, ack)
             self.server.traffic("up", self.client_id, topic, payload)
             self._learn_prefix(topic)
             st = stick.split_topic(topic)

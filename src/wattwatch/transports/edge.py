@@ -106,6 +106,12 @@ class EdgeSession:
             self.writer.write(data)
             await self.writer.drain()
 
+    def _write_stick(self, data: bytes) -> None:
+        """A delayed acknowledgement to the stick (see mqtt.STICK_ACK_DELAY); written without the lock, as a
+        write is one piece on the stream."""
+        if not self.closing and not self.writer.is_closing():
+            self.writer.write(data)
+
     async def to_core(self, data: bytes, *, hold: bool = False) -> None:
         async with self._core_lock:
             if self.core is not None:
@@ -172,7 +178,8 @@ class EdgeSession:
             qos = (flags >> 1) & 3
             if qos:
                 pid = body[2 + topic_len:4 + topic_len]
-                await self.to_stick(m.packet(m.PUBACK if qos == 1 else m.PUBREC, 0, pid))
+                ack = m.packet(m.PUBACK if qos == 1 else m.PUBREC, 0, pid)
+                asyncio.get_running_loop().call_later(m.STICK_ACK_DELAY, self._write_stick, ack)
             payload = body[2 + topic_len + (2 if qos else 0):]
             await self.to_core(at_most_once(flags, body), hold=holdable(payload))
         elif ptype == m.SUBSCRIBE:
