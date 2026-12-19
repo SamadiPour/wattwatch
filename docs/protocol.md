@@ -21,7 +21,7 @@ and validated by wattseek-wifi/-ble.
 |---|---|---|
 | `thing.event.stickUp.post` | up | `sub.device.register`, `stick.time.sync.request`, `ota.upgrade.request` (each repeated about every 16 s until answered; no data until then), `stick.status` (Wi-Fi, signal, upload cycle) |
 | `thing.service.stickDownCmd` | down | The answers: `sub.device.register.response` (hands out the inverter id), `stick.time.sync.response`, `ota.upgrade.response` |
-| `thing.service.down` | down | Modbus passthrough: `params.cmds` = RTU frames as hex (slave 1, CRC included), `params.executeId`. The stick answers only the first 10 frames and drops the rest without a word, so wattwatch sends at most 10 per message |
+| `thing.service.down` | down | Modbus passthrough: `params.cmds` = RTU frames as hex (slave 1, CRC included), `params.executeId`. The stick answers only the first 10 frames and drops the rest without a word, so wattwatch sends at most 10 per message, none reading more than 16 registers (the cloud never does). The stick answers, waits for the broker's PUBACK of the answer, and only then PUBACKs the request; the vendor's broker sends the next request only after that, and so does wattwatch, 2 s later |
 | `thing.event.up.post` | up | `params.content` = `[{cmd, data}]` raw RTU answers; with the request's `executeId`, or without one for the periodic upload (17 fixed reads every `dataUploadCycle` minutes, 5 by default) |
 
 wattwatch tells its own answers from the cloud's by the `executeId`: it generates its own (19 digits, like the

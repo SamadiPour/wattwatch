@@ -80,6 +80,7 @@ class StickSession:
         self.relay: CloudRelay | None = None
         self._send_lock = asyncio.Lock()
         self._pid = 0
+        self._acks: dict[int, asyncio.Future[None]] = {}  # packet id -> resolved by the stick's PUBACK
 
     @property
     def client_id(self) -> str:
@@ -96,14 +97,21 @@ class StickSession:
         if not self.writer.is_closing():
             self.writer.write(data)
 
-    async def publish(self, suffix: str, payload: bytes) -> None:
+    async def publish(self, suffix: str, payload: bytes) -> asyncio.Future[None]:
+        """Send with QoS 1, as the vendor's broker sends everything to the stick. The future resolves when
+        the stick acknowledges the message: for a request, only once it is done with it (it answers, waits
+        for our acknowledgement of the answer, then acknowledges the request)."""
         if not self.prefix:
             raise ConnectionError("the stick's topics are not known yet")
         topic = self.prefix + suffix
         self.server.traffic("down", self.client_id, topic, payload)
-        # QoS 1, as the vendor's broker sends everything to the stick; the stick's PUBACK needs no handling.
         self._pid = self._pid % 65535 + 1
+        if (old := self._acks.pop(self._pid, None)) is not None:
+            old.cancel()  # 65535 messages ago and never acknowledged
+        ack: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._acks[self._pid] = ack
         await self.send(m.build_publish(topic, payload, qos=1, pid=self._pid))
+        return ack
 
     def _learn_prefix(self, topic: str) -> None:
         if self.prefix is None and (st := stick.split_topic(topic)):
@@ -180,8 +188,12 @@ class StickSession:
             self._ack(m.packet(m.PUBCOMP, 0, body[0:2]))
         elif ptype == m.UNSUBSCRIBE:
             self._ack(m.packet(m.UNSUBACK, 0, body[0:2]))
-        elif ptype in (m.PUBACK, m.PUBREC, m.PUBCOMP):
-            pass  # the stick acknowledging what wattwatch sent it with QoS 1
+        elif ptype == m.PUBACK:  # the stick acknowledging what wattwatch sent it
+            ack = self._acks.pop(int.from_bytes(body[0:2], "big"), None)
+            if ack is not None and not ack.done():
+                ack.set_result(None)
+        elif ptype in (m.PUBREC, m.PUBCOMP):
+            pass
         elif ptype == m.PINGREQ:
             self._ack(b"\xd0\x00")
 
@@ -202,6 +214,9 @@ class StickSession:
             self.drop()
 
     async def _cleanup(self) -> None:
+        for ack in self._acks.values():
+            ack.cancel()
+        self._acks.clear()
         if self.relay:
             await self.relay.stop()
             self.relay = None

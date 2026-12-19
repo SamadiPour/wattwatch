@@ -39,7 +39,8 @@ from ..protocol import modbus, safety, stick
 
 log = logging.getLogger(__name__)
 
-Publish = Callable[[str, bytes], Awaitable[None]]  # (topic suffix after the stick's prefix, payload)
+# (topic suffix after the stick's prefix, payload) -> a future that resolves when the stick acknowledges it
+Publish = Callable[[str, bytes], Awaitable[asyncio.Future[None] | None]]
 
 
 class CloudMode(StrEnum):
@@ -59,6 +60,13 @@ CLOUD_WAIT = 15.0  # a stick that connects before the cloud relay is up waits th
 # offline until a registration arrives in the session, and the stick only registers when it connects.
 REGISTER_AGAIN_AFTER = CLOUD_WAIT + 5.0
 REQUEST_TIMEOUT = 15.0
+# The vendor's broker never sends the stick a request before the stick is done with the last one: the stick
+# answers, waits for the broker's acknowledgement of the answer, and only then acknowledges the request. A
+# request that arrives inside that wait upsets the stick's bookkeeping until it stops talking. So each request
+# (wattwatch's own and the cloud's) waits for the stick's acknowledgement of the one before, up to ACK_WAIT,
+# and then REQUEST_GAP more.
+ACK_WAIT = 5.0
+REQUEST_GAP = 2.0
 OURS_TTL = 900.0  # remember our execute ids this long, so late answers never leak to the cloud
 # The stick answers only the first 10 frames of one passthrough and drops the rest without a word (seen on
 # hardware), so longer reads go out as several requests.
@@ -181,7 +189,7 @@ class StickLink:
 
     # ----- to the stick -----
 
-    async def _send_local(self, suffix: str, message: dict[str, Any]) -> None:
+    async def _send_local(self, suffix: str, message: dict[str, Any]) -> asyncio.Future[None] | None:
         """Everything wattwatch itself sends to the stick goes through the read-only guard here."""
         try:
             safety.check_local_message(message)
@@ -194,7 +202,7 @@ class StickLink:
         params = message.get("params") or {}
         self._traffic("local", suffix, payload,
                       "own" if str(params.get("executeId")) in self._ours else f"reply:{params.get('funcKey')}")
-        await self.publish(suffix, payload)
+        return await self.publish(suffix, payload)
 
     async def _answer_locally(self, func: str, trace_id: str | None, params: dict[str, Any]) -> None:
         if func == stick.FUNC_REGISTER and not self.inverter_id:  # only reached in off mode
@@ -222,11 +230,14 @@ class StickLink:
             fut: asyncio.Future[list[dict[str, Any]]] = asyncio.get_running_loop().create_future()
             self._pending[execute_id] = fut
             self.stats["requests"] += 1
+            ack = None
             try:
-                await self._send_local(suffix, message)
+                ack = await self._send_local(suffix, message)
                 content = await asyncio.wait_for(fut, timeout)
+                await self._settle(ack)
             except TimeoutError as e:
                 self.stats["request_errors"] += 1
+                await self._settle(ack)
                 raise LinkError(f"no answer within {timeout:.0f} s") from e
             except (LinkError, ConnectionError) as e:
                 self.stats["request_errors"] += 1
@@ -241,6 +252,14 @@ class StickLink:
             except ValueError:
                 answers[str(item.get("cmd", "")).upper()] = None
         return [answers.get(f.hex().upper()) for f in frames]
+
+    async def _settle(self, ack: asyncio.Future[None] | None) -> None:
+        """Called with the lock held after a request: let the stick finish it before the next one goes out
+        (see REQUEST_GAP)."""
+        if ack is not None and not ack.done():
+            await asyncio.wait({ack}, timeout=ACK_WAIT)  # not raising when it times out or the stick goes
+        if self.publish:
+            await asyncio.sleep(REQUEST_GAP)
 
     async def read_spans(self, spans: list[tuple[int, int]]) -> dict[tuple[int, int], list[int] | None]:
         """Read several register spans, up to MAX_FRAMES per passthrough exchange. Raises LinkError only if
@@ -496,9 +515,11 @@ class StickLink:
                 try:
                     if not self.publish:
                         return
-                    await self.publish(suffix, payload)
-                    await asyncio.wait_for(fut, REQUEST_TIMEOUT)
-                except (TimeoutError, ConnectionError):
+                    ack = await self.publish(suffix, payload)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(fut, REQUEST_TIMEOUT)
+                    await self._settle(ack)
+                except ConnectionError:
                     pass
                 finally:
                     self._cloud_pending.pop(execute_id, None)

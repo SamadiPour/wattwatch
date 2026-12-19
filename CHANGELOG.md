@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2
+
+- One request at a time, as the vendor's broker sends them: a request to the stick (wattwatch's own reads and
+  the cloud's) now waits until the stick has acknowledged the one before, then 2 s more (`REQUEST_GAP`), before
+  it goes out. The stick answers, waits for the broker's acknowledgement of the answer, and acknowledges the
+  request only then; a poll of several messages sent its next request as soon as the answer arrived, inside
+  that wait, which the vendor never does and which upsets the stick's bookkeeping. A poll of 3 messages now
+  takes about 7 s longer; no read is dropped. The stick server resolves each QoS 1 message's PUBACK for this.
+  The edge is unchanged.
+
 ## 0.5.1
 
 - Fix: with reads capped at 16 registers (0.5.0) the BMS communication status, fault and alarm words of the main

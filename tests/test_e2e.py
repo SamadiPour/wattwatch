@@ -405,6 +405,41 @@ async def test_own_reads_reuse_one_request_topic(tmp_path, certs):
         await app.stop()
 
 
+async def test_a_request_waits_until_the_stick_is_done_with_the_last_one(tmp_path, certs, monkeypatch):
+    """Like the vendor's broker: the next request reaches the stick only after the stick acknowledged the last
+    one (it does that once it is done with it), and REQUEST_GAP after that."""
+    monkeypatch.setattr(link_mod, "REQUEST_GAP", 0.3)
+    cfg = make_cfg(tmp_path, certs, "off", 1, interval=0.2)
+    cfg.poll = config.Poll(interval=0.2, medium_every=0, slow_every=0, settle_seconds=0.1)  # 3 requests a poll
+    app, readings = await start(cfg)
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    loop = asyncio.get_running_loop()
+    arrived: list[float] = []
+    acked: list[float] = []
+    real_ack, real_on = dev.client._ack, dev.client.on_message
+
+    def late_ack(data: bytes) -> None:  # the stick acknowledges a request only after its answer
+        def send() -> None:
+            acked.append(loop.time())
+            real_ack(data)
+        loop.call_later(0.2, send)
+
+    def on_message(topic: str, payload: bytes):
+        if stick.REQUEST_SUFFIX in topic:
+            arrived.append(loop.time())
+        return real_on(topic, payload)
+
+    dev.client._ack, dev.client.on_message = late_ack, on_message
+    await dev.start()
+    try:
+        await wait_for(lambda: len(arrived) >= 4 and readings, timeout=10)
+        gaps = [nxt - ack for ack, nxt in zip(acked, arrived[1:], strict=False)]
+        assert gaps and min(gaps) >= 0.3 * 0.9, gaps
+    finally:
+        await dev.close()
+        await app.stop()
+
+
 async def test_the_stick_gets_cloud_sized_reads_with_qos_1(tmp_path, certs, monkeypatch):
     """Every Modbus read sent to the stick is at most 16 registers, and every message to it is QoS 1, as the vendor
     cloud sends them."""
