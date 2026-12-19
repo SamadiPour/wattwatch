@@ -79,6 +79,7 @@ class StickSession:
         self.prefix: str | None = None
         self.relay: CloudRelay | None = None
         self._send_lock = asyncio.Lock()
+        self._pid = 0
 
     @property
     def client_id(self) -> str:
@@ -94,7 +95,9 @@ class StickSession:
             raise ConnectionError("the stick's topics are not known yet")
         topic = self.prefix + suffix
         self.server.traffic("down", self.client_id, topic, payload)
-        await self.send(m.build_publish(topic, payload))
+        # QoS 1, as the vendor's broker sends everything to the stick; the stick's PUBACK needs no handling.
+        self._pid = self._pid % 65535 + 1
+        await self.send(m.build_publish(topic, payload, qos=1, pid=self._pid))
 
     def _learn_prefix(self, topic: str) -> None:
         if self.prefix is None and (st := stick.split_topic(topic)):
@@ -172,6 +175,8 @@ class StickSession:
             await self.send(m.packet(m.PUBCOMP, 0, body[0:2]))
         elif ptype == m.UNSUBSCRIBE:
             await self.send(m.packet(m.UNSUBACK, 0, body[0:2]))
+        elif ptype in (m.PUBACK, m.PUBREC, m.PUBCOMP):
+            pass  # the stick acknowledging what wattwatch sent it with QoS 1
         elif ptype == m.PINGREQ:
             await self.send(b"\xd0\x00")
 

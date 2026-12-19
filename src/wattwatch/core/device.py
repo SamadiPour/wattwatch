@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 SPAN_GIVE_UP = 3  # a merged span the inverter rejected this often is read block by block from then on
+# Registers per Modbus read, at most. The vendor cloud and the stick's own uploads never read more than 16 in one
+# frame; wattwatch's merged spans (up to 92) went with the stick freezing after 20-57 reads (2026-12-18/19), as an
+# answer that overflows a buffer sized for 16 would. Longer spans are read as their member blocks (all <= 16).
+MAX_REGS_PER_READ = 16
 
 
 class DeviceRunner:
@@ -121,7 +125,7 @@ class DeviceRunner:
         plan = [item for t in tiers for item in registers.TIERS[t]]
         request: list[tuple[int, int]] = []
         for span, members in plan:
-            if len(members) > 1 and self.span_failures.get(span, 0) >= SPAN_GIVE_UP:
+            if span[1] > MAX_REGS_PER_READ or (len(members) > 1 and self.span_failures.get(span, 0) >= SPAN_GIVE_UP):
                 request.extend(members)
             else:
                 request.append(span)

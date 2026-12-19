@@ -160,3 +160,11 @@ def test_powered_down_also_when_the_bms_is_gone_and_nothing_runs():
     assert not registers.powered_down({**going, "load_voltage": 230.0})  # still supplying the house
     assert not registers.powered_down({**going, "grid_voltage": 228.0})
     assert not registers.powered_down({k: v for k, v in going.items() if k != "bms_soh"})  # not read: not judged
+
+
+def test_no_read_is_longer_than_the_cloud_ever_reads():
+    from wattwatch.core.device import MAX_REGS_PER_READ
+    assert MAX_REGS_PER_READ == 16
+    for plan in registers.TIERS.values():
+        for span, members in plan:
+            assert all(n <= MAX_REGS_PER_READ for _, n in members), (hex(span[0]), members)

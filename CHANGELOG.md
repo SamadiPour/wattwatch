@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- wattwatch now talks to the stick the way the vendor cloud does (found by comparing the stored raw messages):
+  - no Modbus read longer than 16 registers: the cloud and the stick's own uploads never read more in one
+    frame, while wattwatch's merged spans were up to 92 (0x0042+92, 0x4100+68, 0x0000+28, 0x0190+19,
+    0x0218+17). Spans over 16 are read as their member blocks, still at most 10 frames per message. With the
+    long reads the stick froze after 20-57 of them, as an answer overflowing a buffer sized for 16 would;
+  - every message to the stick is published with QoS 1, as the vendor's broker does (wattwatch used QoS 0, for
+    the cloud's messages it passes on too). The stick's acknowledgements need no handling.
+- The edge is unchanged (it already passes QoS 1 messages and their acknowledgements through).
+
 ## 0.4.9
 
 - wattwatch's own reads all go to one fixed request topic per stick (`rpc/request/<id>`, the id derived from the

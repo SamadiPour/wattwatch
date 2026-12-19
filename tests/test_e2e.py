@@ -403,3 +403,33 @@ async def test_own_reads_reuse_one_request_topic(tmp_path, certs):
     finally:
         await dev.close()
         await app.stop()
+
+
+async def test_the_stick_gets_cloud_sized_reads_with_qos_1(tmp_path, certs, monkeypatch):
+    """Every Modbus read sent to the stick is at most 16 registers, and every message to it is QoS 1, as the vendor
+    cloud sends them."""
+    from wattwatch.transports import mqtt as mq
+    qos_seen: list[tuple[str, int]] = []
+    real = mq.parse_publish
+
+    def spy(flags, body):
+        topic, payload, qos, pid, retain = real(flags, body)
+        qos_seen.append((topic, qos))
+        return topic, payload, qos, pid, retain
+
+    monkeypatch.setattr(mq, "parse_publish", spy)
+    cfg = make_cfg(tmp_path, certs, "off", 1, interval=0.2)
+    cfg.poll = config.Poll(interval=0.2, medium_every=0, slow_every=0, settle_seconds=0.1)  # every tier, every poll
+    app, readings = await start(cfg)
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    await dev.start()
+    try:
+        await wait_for(lambda: len(readings) >= 2)
+        counts = [int(c[8:12], 16) for msg in dev.methods(stick.METHOD_DOWN) for c in msg["params"]["cmds"]]
+        assert counts and max(counts) <= 16
+        to_stick = [q for t, q in qos_seen if stick.REQUEST_SUFFIX in t]
+        assert to_stick and set(to_stick) == {1}
+        assert readings[-1][1]["grid_voltage"] == 231.5  # the split reads still decode
+    finally:
+        await dev.close()
+        await app.stop()
