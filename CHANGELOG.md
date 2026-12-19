@@ -4,7 +4,11 @@
 
 - Fix: the power flow's `CV · float` line was missing when the current reading carried no settings (they are in a
   reading only when they were read in it, and with `poll.interval = 0` they never are). It now falls back to the
-  last stored settings. The edge is unchanged.
+  last stored settings.
+- Dashboard: the power flow's battery shows how long until full or empty at the present rate
+  (`full in 2 h 16 min at this rate`), worked out as packwatch does from its BMS but from the inverter's own
+  values: remaining Ah = SOC × the BMS's full capacity the inverter reports (0x0199, last known value), divided
+  by the battery current; nothing below 0.05 A or without a reported capacity. The edge is unchanged.
 
 ## 0.4.6
 

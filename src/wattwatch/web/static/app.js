@@ -1376,14 +1376,27 @@ const FLOW_ICON = {
 const FLOW_POS = {pv: [210, 42], grid: [62, 150], inv: [210, 150], load: [358, 150], batt: [210, 290]};
 const FLOW_LINES = {pv: 'M210 70V122', grid: 'M90 150H182', load: 'M238 150H330', batt: 'M210 178V262'};
 
-/** The inverter's last stored settings per device (from /config): a reading carries the settings only when they
- * were read in it, and with polling off they never are. The power flow falls back to these for CV and float. */
+/** Last known slow values per device: the inverter's stored settings (from /config) and its BMS full capacity
+ * (from history). A reading carries them only when they were read in it, and with polling off they never are.
+ * The power flow falls back to these for CV, float and the time estimate. */
 const SETPOINTS = new Map();
+
+/** Time to full or to empty at the present rate, as packwatch works it out from its BMS, from the inverter's own
+ * values: remaining Ah = SOC × the BMS's full capacity, current positive while discharging. */
+function battEstimate(r, known) {
+  const full = isNum(r.bms_full_capacity) ? r.bms_full_capacity : known.bms_full_capacity;
+  const soc = r.battery_soc, amps = r.battery_current;
+  if (!isNum(full) || full <= 0 || !isNum(soc) || !isNum(amps)) return ''; // no BMS capacity reported: no estimate
+  const rem = full * soc / 100;
+  if (amps > 0.05) return `empty in ${fmtDuration(rem / amps)} at this rate`;
+  if (amps < -0.05) return `full in ${fmtDuration(Math.max(full - rem, 0) / -amps)} at this rate`;
+  return '';
+}
 
 /** The power-flow diagram: grid, solar (if any), battery and load around the inverter. Returns update(reading). */
 function powerFlow(host) {
   const nodes = {}, lines = {}, text = {};
-  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 254', role: 'img', 'aria-label': 'Power flow'});
+  const svg = s('svg', {class: 'flow', viewBox: '0 95 420 271', role: 'img', 'aria-label': 'Power flow'});
   for (const k of ['pv', 'grid', 'load', 'batt']) {
     svg.append(s('path', {class: 'flow-track', d: FLOW_LINES[k]}), lines[k] = s('path', {class: `flow-line line-${k}`, d: FLOW_LINES[k]}));
   }
@@ -1399,7 +1412,8 @@ function powerFlow(host) {
     svg.append(text[k].name, text[k].val, text[k].sub);
     if (k === 'batt') { // the charge setpoints under the battery: what it charges to (CV) and holds at (float)
       text[k].sub2 = s('text', {x, y: y + 55, 'text-anchor': anchor, class: 'f-sub'}, '');
-      svg.append(text[k].sub2);
+      text[k].sub3 = s('text', {x, y: y + 72, 'text-anchor': anchor, class: 'f-sub'}, '');
+      svg.append(text[k].sub2, text[k].sub3);
     }
   };
   label('grid', 62, 198, 'middle', 'GRID');
@@ -1422,12 +1436,12 @@ function powerFlow(host) {
   };
   return function update(r) {
     const pv = hasPV(r);
-    svg.setAttribute('viewBox', pv ? '0 8 420 341' : '0 95 420 254');
+    svg.setAttribute('viewBox', pv ? '0 8 420 358' : '0 95 420 271');
     for (const k of ['pv']) { nodes[k].style.display = lines[k].style.display = pv ? '' : 'none'; for (const t of Object.values(text.pv)) t.style.display = pv ? '' : 'none'; }
     svg.querySelectorAll('.flow-track')[0].style.display = pv ? '' : 'none';
     if (!r) {
       for (const k of ['grid', 'load', 'batt', 'pv']) { set(k, DASH); line(k, 0, 0); }
-      text.batt.sub2.textContent = ''; note.textContent = 'No reading yet.'; return;
+      text.batt.sub2.textContent = text.batt.sub3.textContent = ''; note.textContent = 'No reading yet.'; return;
     }
     const g = r.grid_power, down = gridDown(r);
     set('grid', down ? 'No grid' : absW(g), down ? `${fmtU(r.grid_voltage, 0, 'V')}` : `${fmtU(r.grid_voltage, 1, 'V')} · ${fmtU(r.grid_frequency, 1, 'Hz')}`);
@@ -1442,6 +1456,7 @@ function powerFlow(host) {
     const cv = isNum(r.constant_charge_voltage) ? r.constant_charge_voltage : known.constant_charge_voltage;
     const fl = isNum(r.float_charge_voltage) ? r.float_charge_voltage : known.float_charge_voltage;
     text.batt.sub2.textContent = isNum(cv) || isNum(fl) ? `CV ${fmtU(cv, 1, 'V')} · float ${fmtU(fl, 1, 'V')}` : '';
+    text.batt.sub3.textContent = battEstimate(r, known);
     line('batt', b, isNum(b) ? (b > 0 ? -1 : 1) : 0, isNum(b) && b > 0 ? 'is-discharging' : 'is-charging');
     nodes.batt.classList.toggle('is-charging', isNum(b) && b <= -ACTIVE_W);
     nodes.batt.classList.toggle('is-discharging', isNum(b) && b >= ACTIVE_W);
@@ -1537,8 +1552,11 @@ function overviewView(main) {
     card({title: 'Recent events', actions: h('a', {href: `#/events/${id}`, class: 'link'}, 'All events')}, evList));
 
   const updateFlow = powerFlow(flowHost);
-  api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => {
-    if (c?.latest?.data) { SETPOINTS.set(d.id, c.latest.data); updateFlow(reading); }
+  const remember = (vals) => { SETPOINTS.set(d.id, {...(SETPOINTS.get(d.id) || {}), ...vals}); updateFlow(reading); };
+  api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => { if (c?.latest?.data) remember(c.latest.data); }).catch(() => {});
+  api(`/devices/${id}/history?fields=bms_full_capacity&hours=720&points=30`, {quiet: true}).then((hist) => {
+    const last = (hist?.rows || []).filter((row) => isNum(row.bms_full_capacity)).pop();
+    if (last) remember({bms_full_capacity: last.bms_full_capacity});
   }).catch(() => {});
   let reading = S.readings[d.id] || null, today = null, gridLostAt = null, ageEl = null, timer = 0, dayTimer = 0;
   let charts = [], chartsPV = null, lastData = null, lastRange = null;
