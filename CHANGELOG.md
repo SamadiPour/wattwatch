@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7
+
+- Fix: the power flow's `CV · float` line was missing when the current reading carried no settings (they are in a
+  reading only when they were read in it, and with `poll.interval = 0` they never are). It now falls back to the
+  last stored settings. The edge is unchanged.
+
 ## 0.4.6
 
 - Dashboard: the power flow's battery shows the current while it charges or discharges

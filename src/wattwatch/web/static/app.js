@@ -1376,6 +1376,10 @@ const FLOW_ICON = {
 const FLOW_POS = {pv: [210, 42], grid: [62, 150], inv: [210, 150], load: [358, 150], batt: [210, 290]};
 const FLOW_LINES = {pv: 'M210 70V122', grid: 'M90 150H182', load: 'M238 150H330', batt: 'M210 178V262'};
 
+/** The inverter's last stored settings per device (from /config): a reading carries the settings only when they
+ * were read in it, and with polling off they never are. The power flow falls back to these for CV and float. */
+const SETPOINTS = new Map();
+
 /** The power-flow diagram: grid, solar (if any), battery and load around the inverter. Returns update(reading). */
 function powerFlow(host) {
   const nodes = {}, lines = {}, text = {};
@@ -1434,7 +1438,9 @@ function powerFlow(host) {
     const b = r.battery_power;
     const amps = isNum(r.battery_current) && isNum(b) && Math.abs(b) >= ACTIVE_W ? ` · ${fmtU(Math.abs(r.battery_current), 1, 'A')}` : '';
     set('batt', `${fmt(r.battery_soc, 0)} %`, `${fmtU(r.battery_voltage, 1, 'V')}${amps} · ${battWords(b)}`);
-    const cv = r.constant_charge_voltage, fl = r.float_charge_voltage;
+    const known = SETPOINTS.get(r.device_id) || {};
+    const cv = isNum(r.constant_charge_voltage) ? r.constant_charge_voltage : known.constant_charge_voltage;
+    const fl = isNum(r.float_charge_voltage) ? r.float_charge_voltage : known.float_charge_voltage;
     text.batt.sub2.textContent = isNum(cv) || isNum(fl) ? `CV ${fmtU(cv, 1, 'V')} · float ${fmtU(fl, 1, 'V')}` : '';
     line('batt', b, isNum(b) ? (b > 0 ? -1 : 1) : 0, isNum(b) && b > 0 ? 'is-discharging' : 'is-charging');
     nodes.batt.classList.toggle('is-charging', isNum(b) && b <= -ACTIVE_W);
@@ -1531,6 +1537,9 @@ function overviewView(main) {
     card({title: 'Recent events', actions: h('a', {href: `#/events/${id}`, class: 'link'}, 'All events')}, evList));
 
   const updateFlow = powerFlow(flowHost);
+  api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => {
+    if (c?.latest?.data) { SETPOINTS.set(d.id, c.latest.data); updateFlow(reading); }
+  }).catch(() => {});
   let reading = S.readings[d.id] || null, today = null, gridLostAt = null, ageEl = null, timer = 0, dayTimer = 0;
   let charts = [], chartsPV = null, lastData = null, lastRange = null;
   const cur = () => dev() || d; // device objects are replaced on every overview refresh
