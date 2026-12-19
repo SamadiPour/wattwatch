@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9
+
+- wattwatch's own reads all go to one fixed request topic per stick (`rpc/request/<id>`, the id derived from the
+  stick id), instead of a fresh topic per read as the cloud's requests use. With a fresh topic per read the stick
+  froze after about 50 reads, whatever the poll interval; with no reads it ran for 15 h+. Each read keeps its own
+  `executeId`. The cloud's requests are unchanged. The edge is unchanged.
+
 ## 0.4.8
 
 - Dashboard: the CV and float setpoints moved from the power flow to the Battery card, on its voltage line

@@ -74,9 +74,10 @@ def new_execute_id() -> str:
     return str(10**18 + int.from_bytes(os.urandom(8), "big") % (9 * 10**18))
 
 
-def passthrough(cmds: list[bytes], execute_id: str) -> tuple[str, dict[str, Any]]:
-    """(request topic suffix, message) asking the stick to run the given RTU frames."""
-    request_id = uuid.uuid4().hex
+def passthrough(cmds: list[bytes], execute_id: str, request_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    """(request topic suffix, message) asking the stick to run the given RTU frames. Without a request_id each
+    message goes to a topic of its own, as the cloud's do."""
+    request_id = request_id or uuid.uuid4().hex
     return REQUEST_SUFFIX + request_id, {
         "traceId": uuid.uuid4().hex,
         "requestId": request_id,
@@ -84,6 +85,13 @@ def passthrough(cmds: list[bytes], execute_id: str) -> tuple[str, dict[str, Any]
         "params": {"cmds": [c.hex().upper() for c in cmds], "executeId": execute_id},
         "needToCache": False,
     }
+
+
+def own_request_id(stick_id: str) -> str:
+    """The one request topic wattwatch uses for its own reads of this stick, the same across restarts. A fresh
+    topic per read (as the cloud does it) went with the stick freezing after about 50 of them (2026-12-18/19)."""
+    import hashlib
+    return hashlib.md5(f"wattwatch-reads-{stick_id}".encode()).hexdigest()
 
 
 def stick_down(trace_id: str | None, func_key: str, body: dict[str, Any]) -> tuple[str, dict[str, Any]]:

@@ -382,3 +382,24 @@ async def test_readings_of_an_inverter_switching_off_are_dropped(tmp_path, certs
     finally:
         await dev.close()
         await app.stop()
+
+
+async def test_own_reads_reuse_one_request_topic(tmp_path, certs):
+    """wattwatch's own reads all go to one fixed rpc/request topic (a fresh one per read went with the stick
+    freezing after about 50); each keeps its own executeId, so answers still match."""
+    app, readings = await start(make_cfg(tmp_path, certs, "off", 1, interval=0.2))
+    dev = FakeStick(app.server.port, RegisterBank(BANK))
+    topics: list[str] = []
+    seen = dev.client.on_message
+    dev.client.on_message = lambda topic, payload: (topics.append(topic), seen(topic, payload))[1]
+    await dev.start()
+    try:
+        await wait_for(lambda: len(readings) >= 3)
+        own = [t for t in topics if t.startswith(PREFIX + stick.REQUEST_SUFFIX)]
+        assert len(own) >= 3 and len(set(own)) == 1
+        assert own[0].endswith(stick.own_request_id(STICK_ID))
+        ids = [m["params"]["executeId"] for m in dev.methods(stick.METHOD_DOWN)]
+        assert len(ids) == len(set(ids))
+    finally:
+        await dev.close()
+        await app.stop()

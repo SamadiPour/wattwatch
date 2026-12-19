@@ -72,6 +72,7 @@ class StickLink:
                  inverter_id: str | None = None, upload_buffer: int = 288,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone()) -> None:
         self.stick_id = stick_id
+        self.own_request_id = stick.own_request_id(stick_id)  # one topic for all of wattwatch's own reads
         self.name = name or stick_id
         self.cloud_mode = CloudMode(cloud_mode)
         self.inverter_id = inverter_id  # the id handed to the stick at sub-device registration
@@ -217,7 +218,7 @@ class StickLink:
             now = time.monotonic()
             self._ours = {k: v for k, v in self._ours.items() if v > now}
             self._ours[execute_id] = now + OURS_TTL
-            suffix, message = stick.passthrough(frames, execute_id)
+            suffix, message = stick.passthrough(frames, execute_id, self.own_request_id)
             fut: asyncio.Future[list[dict[str, Any]]] = asyncio.get_running_loop().create_future()
             self._pending[execute_id] = fut
             self.stats["requests"] += 1
