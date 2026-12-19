@@ -26,6 +26,11 @@ log = logging.getLogger(__name__)
 DEFAULT_HOST = "iot-broker-eur.ifpserver.com"  # EU region
 DEFAULT_PORT = 8883
 PUBLISH_TIMEOUT = 10.0
+# The cloud's path can stop carrying packets without closing the connection (seen 2026-12-19: the inverter
+# went offline in the app for ~20 min while the relay still looked connected). Ping it this often and drop the
+# connection after this long without anything from it, so the relay reconnects within about two minutes.
+PING_INTERVAL = 30.0
+DEAD_AFTER = 75.0
 
 
 class CloudRelay:
@@ -108,7 +113,8 @@ class CloudRelay:
                                     "Scope the override to the stick, or set cloud.resolver, e.g. 1.1.1.1")
                 self.state = "connecting"
                 self.client = MqttClient.from_connect(addresses[0], self.port, self.connect_info,
-                                                      tls=self._tls(), server_hostname=self.host)
+                                                      tls=self._tls(), server_hostname=self.host,
+                                                      ping_interval=PING_INTERVAL, dead_after=DEAD_AFTER)
                 self.client.on_message = self._on_message
                 self.link.cloud_session_started()
                 await self.client.connect()
@@ -120,7 +126,8 @@ class CloudRelay:
                 assert self.client.closed is not None
                 await self.client.closed
                 self.state = "disconnected"
-                log.warning("%s: cloud relay disconnected", self.link.name)
+                self.error = self.client.close_reason
+                log.warning("%s: cloud relay disconnected (%s)", self.link.name, self.client.close_reason or "closed")
             except asyncio.CancelledError:
                 raise
             except (MqttError, OSError, ssl.SSLError, TimeoutError) as e:

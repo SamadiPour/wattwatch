@@ -171,7 +171,8 @@ class MqttClient:
     def __init__(self, host: str, port: int = 1883, *, client_id: str, username: bytes | str | None = None,
                  password: bytes | str | None = None, keepalive: int = 60, tls: bool | ssl.SSLContext = False,
                  will: tuple[str, bytes, bool] | None = None, connect_timeout: float = 10.0,
-                 server_hostname: str | None = None) -> None:
+                 server_hostname: str | None = None, ping_interval: float | None = None,
+                 dead_after: float | None = None) -> None:
         self.host, self.port = host, port
         self.info = ConnectInfo(
             4, client_id, keepalive, True,
@@ -191,6 +192,13 @@ class MqttClient:
         self._pid = 0
         self._acks: dict[bytes, asyncio.Future[bytes]] = {}
         self.closed: asyncio.Future[None] | None = None
+        # Liveness (not from packwatch): ping this often instead of every 2/3 of the keepalive, and with
+        # dead_after set, close the connection when nothing has come back for that long. A path that silently
+        # drops packets otherwise looks connected until the kernel's TCP retries run out (15-30 min).
+        self.ping_interval = ping_interval
+        self.dead_after = dead_after
+        self.close_reason: str | None = None
+        self._last_rx = 0.0
 
     @classmethod
     def from_connect(cls, host: str, port: int, info: ConnectInfo, **kw) -> MqttClient:
@@ -227,6 +235,8 @@ class MqttClient:
             code = body[1] if len(body) > 1 else -1
             raise MqttError(f"broker refused the connection (code {code})")
         self.closed = asyncio.get_running_loop().create_future()
+        self.close_reason = None
+        self._last_rx = asyncio.get_running_loop().time()
         self._tasks = [asyncio.create_task(self._read_loop()), asyncio.create_task(self._ping_loop())]
 
     def _next_pid(self) -> int:
@@ -270,6 +280,7 @@ class MqttClient:
         try:
             while True:
                 ptype, flags, body = await read_packet(self._reader)
+                self._last_rx = asyncio.get_running_loop().time()
                 if ptype == PUBLISH:
                     topic, payload, qos, pid, _ = parse_publish(flags, body)
                     if qos == 1 and pid:
@@ -289,7 +300,13 @@ class MqttClient:
                         fut.set_result(body)
                 elif ptype == PUBREL:
                     await self._send(packet(PUBCOMP, 0, body[0:2]))
-        except (asyncio.IncompleteReadError, OSError, MqttError, asyncio.CancelledError):
+        except asyncio.IncompleteReadError:
+            self.close_reason = self.close_reason or "closed by the server"
+        except ConnectionResetError:
+            self.close_reason = self.close_reason or "reset"
+        except (OSError, MqttError) as e:
+            self.close_reason = self.close_reason or f"error: {e}"
+        except asyncio.CancelledError:
             pass
         finally:
             if self.closed and not self.closed.done():
@@ -298,10 +315,17 @@ class MqttClient:
                 self._writer.close()
 
     async def _ping_loop(self) -> None:
-        interval = max(5, (self.info.keepalive or 60) * 2 // 3)
+        interval = self.ping_interval or max(5, (self.info.keepalive or 60) * 2 // 3)
+        loop = asyncio.get_running_loop()
         try:
             while True:
                 await asyncio.sleep(interval)
+                silent = loop.time() - self._last_rx
+                if self.dead_after and silent > self.dead_after:
+                    self.close_reason = f"no answer for {silent:.0f} s"
+                    if self._writer:
+                        self._writer.close()
+                    return
                 await self._send(b"\xc0\x00")
         except (MqttError, OSError, asyncio.CancelledError):
             pass

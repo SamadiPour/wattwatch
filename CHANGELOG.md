@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5
+
+- Fix: the cloud relay did not notice a connection that had silently stopped carrying packets, and kept it
+  until the kernel's TCP retries ran out, 15-30 minutes in which the vendor app showed the inverter offline.
+  The relay now pings the cloud every 30 s and reconnects when nothing has come back for 75 s. The log and
+  the relay's `error` say why a cloud connection ended (closed by the server, reset, no answer). The edge is
+  unchanged.
+
 ## 0.4.4
 
 - Fix: a reading of the inverter switching off was kept when its battery side still read a draining voltage
