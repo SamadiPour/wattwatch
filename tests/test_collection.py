@@ -7,17 +7,13 @@ import datetime as dt
 import json
 
 import pytest
+from fakes import CLOUD_COLLECTION as CLOUD
 from fakes import RegisterBank
 
 from wattwatch.protocol import collection, modbus, registers, safety, stick
 from wattwatch.transports import link as link_mod
 from wattwatch.transports.link import CloudMode, CollectionMode, StickLink
 
-# The list the cloud handed a MARSRIVA stick (firmware 1.0.3.3.7) in 2026-12.
-CLOUD = ["01030000000AC5CD", "010300100002C5CE", "0103001A0002E5CC", "010300440001C41F", "010300460004A5DC",
-         "0103005000044418", "010300580006441B", "010300800002C5E3", "0103008400028422", "0103008F000475E2",
-         "010300960003E5E7", "0103014000018422", "010301950003141B", "0103019B0002B418", "010301B70010F5DC",
-         "01030221000815BE", "010302750008546E"]
 BANK = RegisterBank({a: (a * 7 + 3) & 0xFFFF for a in range(0x0000, 0x0340)})
 
 

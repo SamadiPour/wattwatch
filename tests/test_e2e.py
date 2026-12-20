@@ -11,6 +11,7 @@ import urllib.request
 
 import pytest
 from fakes import (
+    CLOUD_COLLECTION,
     INVERTER_SN,
     PREFIX,
     PRODUCT_KEY,
@@ -25,7 +26,7 @@ from fakes import (
 
 from wattwatch import config
 from wattwatch.core.app import App
-from wattwatch.protocol import modbus, stick
+from wattwatch.protocol import collection, modbus, stick
 from wattwatch.transports import link as link_mod
 
 BANK = {0x0042: 3, 0x0046: 0, 0x0047: 0, 0x0048: 0, 0x0049: 0, 0x0050: 2315, 0x0053: (-850) & 0xFFFF,
@@ -468,3 +469,60 @@ async def test_the_stick_gets_cloud_sized_reads_with_qos_1(tmp_path, certs, monk
     finally:
         await dev.close()
         await app.stop()
+
+
+async def test_wide_read_list_end_to_end(tmp_path, certs):
+    """cloud.collection = "wide": the cloud's list comes from the stored raw messages, the connected stick gets
+    the wide list unasked, its uploads reach the cloud as answers to the cloud's own list, and when the stick
+    asks at connect it gets the wide list in place of the cloud's."""
+    cloud = FakeBroker(server_ctx(certs))
+    await cloud.start()
+    cfg = make_cfg(tmp_path, certs, "mirror", cloud.port, interval=0)
+    cfg.cloud.collection = "wide"
+    app, readings = await start(cfg)
+    _, earlier = stick.stick_down("old", collection.REPLY_DATA, {"data": {"collection": CLOUD_COLLECTION}})
+    app.db.add_raw("inverter", time.time() - 60, "cloud", collection.REPLY_DATA, "rpc/request/old",
+                   stick.dumps(earlier))
+    await app.db.flush()
+    dev = FakeStick(app.server.port, RegisterBank({a: (a * 7 + 3) & 0xFFFF for a in range(0x0340)}))
+    await dev.start()
+
+    def lists() -> list[list[str]]:
+        return [m["params"]["body"]["data"]["collection"] for m in dev.methods(stick.METHOD_STICK_DOWN)
+                if m["params"].get("funcKey") == collection.REPLY_DATA]
+
+    def reads(frames: list[str]) -> list[tuple[int, int]]:
+        return [modbus.parse_read_request(bytes.fromhex(f))[2:] for f in frames]
+
+    try:
+        await wait_for(lambda: STICK_ID in app.links and app.links[STICK_ID].cloud_collection == CLOUD_COLLECTION)
+        assert app.state.stick(STICK_ID)["cloud_collection"] == CLOUD_COLLECTION
+        wide = collection.widen(CLOUD_COLLECTION)
+
+        await dev.upload(reads(CLOUD_COLLECTION))
+        await wait_for(lambda: lists() == [wide])
+
+        await dev.upload(reads(wide))
+        await wait_for(lambda: app.links[STICK_ID].stats["narrowed"] == 1)
+        def uploads() -> list[dict]:
+            return [m for m in cloud.messages("thing/post")
+                    if m.get("method") == stick.METHOD_UP and "executeId" not in m["params"]]
+
+        await wait_for(lambda: len(uploads()) == 2)
+        assert all([i["cmd"] for i in u["params"]["content"]] == CLOUD_COLLECTION for u in uploads())
+        first, second = (u["params"]["content"] for u in uploads())
+        assert [bytes.fromhex(i["data"]) for i in second] == [bytes.fromhex(i["data"]) for i in first]
+        await wait_for(lambda: any("inverter_state" in r[1] and "charge_stage" in r[1] for r in readings))
+        assert app.links[STICK_ID].collection_view()["in_use"] == "wide"
+
+        await dev.housekeeping(collection.FUNC_DATA, {"productCode": "X"}, trace="c-1")
+        await wait_for(lambda: any(m.get("params", {}).get("funcKey") == collection.FUNC_DATA
+                                   for m in cloud.messages("thing/post")))
+        _, resp = stick.stick_down("c-1", collection.REPLY_DATA, {"data": {"collection": CLOUD_COLLECTION}})
+        await cloud.send(PREFIX + "rpc/request/c1", json.dumps(resp))
+        await wait_for(lambda: len(lists()) == 2)
+        assert lists()[-1] == wide
+    finally:
+        await dev.close()
+        await app.stop()
+        await cloud.close()

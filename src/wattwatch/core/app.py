@@ -11,7 +11,7 @@ from typing import Any
 
 from .. import __version__
 from ..config import Config, split_listen
-from ..protocol import stick
+from ..protocol import collection, stick
 from ..transports.link import CloudMode, CollectionMode, StickLink
 from ..transports.server import CloudSettings, ServerSettings, StickServer
 from .alerts import AlertEngine
@@ -95,6 +95,8 @@ class App:
         log.info("device %s = stick %s", device_id, stick_id)
         if self.db and not link.saved_register:
             self._spawn(self._register_from_raw(link, device_id, stick_id))
+        if self.db and not link.cloud_collection:
+            self._spawn(self._collection_from_raw(link, device_id, stick_id))
         if self.db:
             self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
             self.stored.setdefault(device_id, {"id": device_id, "name": device_id, "first_seen": time.time()})
@@ -110,6 +112,16 @@ class App:
             return
         link.saved_register = {k: v for k, v in message.items() if k not in ("traceId", "localDateTime")}
         self.state.update(stick_id, register=link.saved_register)
+
+    async def _collection_from_raw(self, link: StickLink, device_id: str, stick_id: str) -> None:
+        """No cloud read list in state.json (it is kept there since 0.6.0): take the cloud's latest one from the
+        stored raw messages, since the stick asks for it only when it connects."""
+        rows = await self.db.raw(device_id, kinds=[collection.REPLY_DATA], direction="cloud", limit=1)
+        frames = collection.frames(rows[0].get("message")) if rows else None
+        if link.cloud_collection or not frames:
+            return
+        link.cloud_collection = frames
+        self.state.update(stick_id, cloud_collection=frames)
 
     def device_ids(self) -> list[str]:
         """Connected inverters first, then ones only in the database."""

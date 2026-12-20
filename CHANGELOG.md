@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- The cloud's read list is taken from the stored raw messages when `state.json` does not have it yet (it is
+  kept there since 0.6.0), so a stick that connected before the upgrade gets the wide list without waiting for
+  its next connect: the stick asks for its list only when it connects. The edge is unchanged.
+
 ## 0.6.0
 
 - The stick's own read list (`cloud.collection`, default `cloud`, unchanged behaviour). With `wide`, in
