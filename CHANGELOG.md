@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+- The wide read list also covers the output block (0x0218+15: output voltage, frequency, current, power and
+  load), still in as many reads as the cloud's list: the BMS words and PV reads (0x008F+4, 0x0096+8) are one read,
+  0x008F+15, part of the 0x0042+92 span wattwatch read before 0.5.0. A stick on the 0.6.0 list gets the new one
+  once, unasked, after its next upload. The edge is unchanged.
+
 ## 0.6.1
 
 - The cloud's read list is taken from the stored raw messages when `state.json` does not have it yet (it is

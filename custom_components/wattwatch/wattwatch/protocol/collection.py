@@ -25,8 +25,9 @@ REPLY_DATA = "stick.data.collection.response"
 MAX_REGISTERS = 16  # the longest read the cloud ever hands the stick; the wide list keeps to it
 
 Span = tuple[int, int]
-# Every span is a read wattwatch made on hardware (its member blocks in registers.py) or one of the cloud's own.
-# Together they cover all of the cloud's list (as seen in 2026-12) and the values it leaves out.
+# Every span is a read wattwatch made on hardware (its member blocks in registers.py), one of the cloud's own, or
+# (0x008F+15) part of the 0x0042+92 span wattwatch read before 0.5.0. Together they cover all of the cloud's list
+# (as seen in 2026-12) and the values it leaves out, in as many reads.
 WIDE: tuple[Span, ...] = (
     (0x0000, 0x0A),  # serial (cloud's own)
     (0x0010, 0x02),  # protocol version (cloud's own)
@@ -34,12 +35,12 @@ WIDE: tuple[Span, ...] = (
     (0x0042, 0x08),  # state, faults, alarms (cloud: 0x0044+1, 0x0046+4)
     (0x0050, 0x0E),  # grid and load (cloud: 0x0050+4, 0x0058+6)
     (0x0080, 0x0C),  # battery and BMS (cloud: 0x0080+2, 0x0084+2)
-    (0x008F, 0x04),  # BMS status, fault and alarm words (cloud's own)
-    (0x0096, 0x08),  # PV (cloud: 0x0096+3)
+    (0x008F, 0x0F),  # BMS status, fault and alarm words, PV (cloud: 0x008F+4, 0x0096+3)
     (0x0150, 0x08),  # DC bus
     (0x0176, 0x01),  # charge stage
     (0x0190, 0x10),  # BMS block (cloud: 0x0195+3, 0x019B+2)
     (0x01B7, 0x10),  # energy counters (cloud's own)
+    (0x0218, 0x0F),  # output voltage, frequency, current, power, load
     (0x0221, 0x08),  # output energy (cloud's own)
     (0x0275, 0x08),  # PV statistics (cloud's own)
     (0x0320, 0x02),  # fan

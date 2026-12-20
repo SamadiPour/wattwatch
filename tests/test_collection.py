@@ -56,7 +56,7 @@ def test_the_wide_list_stands_in_for_the_cloud_list():
 def test_the_wide_list_covers_what_the_cloud_list_leaves_out():
     spans = [read_of(f) for f in collection.widen(CLOUD)]
     for addr in (registers.STATE_ADDR, registers.CHARGE_STAGE_ADDR, 0x0154, 0x0088, 0x008B, 0x0198, 0x019A,
-                 0x0320, 0x0330, 0x0335):
+                 0x0320, 0x0330, 0x0335, 0x0218, 0x0219, 0x021A, 0x021C, 0x0220, 0x0099, 0x009D):
         assert any(s <= addr < s + c for s, c in spans), hex(addr)
 
 
