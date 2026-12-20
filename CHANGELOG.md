@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0
+
+- **Removed the wide read list** (`cloud.collection`, 0.6.0-0.6.3), and its API (`/api/v1/devices/{id}/collection`),
+  alert kind and status fields. A config that still sets `collection` no longer loads: delete the line. wattwatch
+  again passes the cloud's read list to the stick unchanged and forwards uploads as they come, as up to 0.5.2.
+  Why: the stick reads its list every 6 s, and 0.6.3's 26-read list (about 236 registers, the settings block
+  included) made the inverter answer Modbus exception 04 within 40 s and then reset, cutting its output, twice in
+  ten minutes; the guard did not catch it, as it armed only once an upload showed the new list
+  ([stick.md](docs/stick.md#never-change-the-sticks-read-list)). Values in `state.json` from 0.6.x
+  (`cloud_collection`, `collection`, `collection_tripped`) are ignored.
+- The protocol notes keep what was learned about the read list ([protocol.md](docs/protocol.md#messages)).
+- The edge is unchanged.
+
 ## 0.6.3
 
 - The wide read list is now wattwatch's whole read plan, every block its polls read (and the inverter answered on

@@ -50,8 +50,6 @@ def default_severity(kind: str, message: str) -> str:
         return "critical"
     if kind == "cloud" and (message.startswith("dropped") or "did not answer" in message):
         return "warning"
-    if kind == "collection" and message.startswith("back to"):
-        return "warning"
     return "info"
 
 

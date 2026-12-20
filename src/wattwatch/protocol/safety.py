@@ -5,9 +5,7 @@ wattwatch never changes an inverter. Every message wattwatch itself sends to the
 
 - Modbus passthrough whose every frame is a CRC-valid function 0x03 read of slave 1 inside the register
   map's own address ranges (`registers.ALLOWED_READ_RANGES`), and
-- answers to the stick's housekeeping requests (register, time sync, "no firmware update"), and
-- a read list for the stick's own uploads (`collection.REPLY_DATA`) whose every frame is a function 0x03 read
-  of slave 1, at most 16 registers, inside the register map's ranges or one of the cloud's own list's frames.
+- answers to the stick's housekeeping requests (register, time sync, "no firmware update").
 
 There is no write builder anywhere in the code base. In `readonly` cloud mode, `cloud_readonly_verdict`
 decides what the vendor cloud may send: read requests (any address) and housekeeping answers that do
@@ -18,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import collection, modbus, registers, stick
+from . import modbus, registers, stick
 
 
 class ReadOnlyViolation(ValueError):
@@ -43,27 +41,8 @@ def check_local_frame(frame: bytes) -> bytes:
     return frame
 
 
-def check_collection(frames: list[Any] | None, cloud_frames: frozenset[str] | set[str] = frozenset()) -> None:
-    """A read list wattwatch hands the stick: plain short reads of the map, or the cloud's own frames."""
-    if not isinstance(frames, list) or not frames:
-        raise ReadOnlyViolation("read list without frames")
-    for f in frames:
-        try:
-            frame = bytes.fromhex(f)
-        except (TypeError, ValueError) as e:
-            raise ReadOnlyViolation(f"frame is not hex: {f!r}") from e
-        req = modbus.parse_read_request(frame)
-        if req is None or req[0] != modbus.SLAVE or req[1] != modbus.FC_READ_HOLDING \
-                or not 1 <= req[3] <= collection.MAX_REGISTERS:
-            raise ReadOnlyViolation(f"not a short read: {frame[:8].hex()}")
-        if f.upper() not in cloud_frames:
-            check_local_frame(frame)
-
-
-def check_local_message(message: dict[str, Any], cloud_frames: frozenset[str] | set[str] = frozenset()
-                        ) -> dict[str, Any]:
-    """Raise ReadOnlyViolation unless wattwatch may send this message to the stick. `cloud_frames`: the frames
-    of the cloud's own read list, which a read list wattwatch sends may contain."""
+def check_local_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Raise ReadOnlyViolation unless wattwatch may send this message to the stick."""
     method = message.get("method")
     params = message.get("params") or {}
     if method == stick.METHOD_DOWN:
@@ -79,9 +58,6 @@ def check_local_message(message: dict[str, Any], cloud_frames: frozenset[str] | 
         return message
     if method == stick.METHOD_STICK_DOWN:
         func = params.get("funcKey")
-        if func == collection.REPLY_DATA:
-            check_collection(collection.frames(message) or [], cloud_frames)
-            return message
         if func not in stick.HOUSEKEEPING_REPLIES:
             raise ReadOnlyViolation(f"stick command {func!r} is not a housekeeping answer")
         if func == stick.REPLY_OTA and ((params.get("body") or {}).get("data") or {}).get("hasUpdate"):

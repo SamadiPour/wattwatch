@@ -18,9 +18,6 @@ What goes where:
 - After a disconnect the stick replays the periodic uploads it buffered, each with its original
   `localDateTime`. They go to the cloud as before, but locally they are history (`on_history`, at the time
   they were taken), never the current reading. The stick's clock is learned from its live messages.
-- The stick's own read list (protocol/collection.py): in `wide` collection mode the cloud's list is handed on
-  as the wide one, and every upload goes to the cloud as the answers to the cloud's own list. A guard goes
-  back to the cloud's list when the inverter rejects a wide read or the stick drops soon after taking it.
 
 One request at a time: wattwatch's reads and the cloud's passthrough requests share one lock.
 """
@@ -38,7 +35,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from ..protocol import collection, modbus, safety, stick
+from ..protocol import modbus, safety, stick
 
 log = logging.getLogger(__name__)
 
@@ -50,11 +47,6 @@ class CloudMode(StrEnum):
     OFF = "off"  # local only: nothing reaches the vendor cloud
     READONLY = "readonly"  # the cloud gets the data and may read; its other commands are dropped
     MIRROR = "mirror"  # the cloud gets everything and may send anything, as without wattwatch
-
-
-class CollectionMode(StrEnum):
-    CLOUD = "cloud"  # the stick reads the list the cloud hands it, unchanged
-    WIDE = "wide"  # the stick gets the wide list (collection.widen); the cloud still sees its own
 
 
 class LinkError(Exception):
@@ -81,18 +73,11 @@ OURS_TTL = 900.0  # remember our execute ids this long, so late answers never le
 MAX_FRAMES = 10
 ONLINE_WINDOW = 900.0  # the stick counts as online while it spoke to us this recently
 REPLAY_AGE = 120.0  # a periodic upload taken longer ago than this is a replay, not the current state
-# The wide read list's guard: a stick that goes away within WIDE_TRIAL of starting to read it, or WIDE_STRIKES
-# uploads in a row in which the inverter answered some reads but not all, send wattwatch back to the cloud's
-# list until the collection mode is set again.
-WIDE_TRIAL = 7200.0
-WIDE_STRIKES = 2
 
 
 class StickLink:
     def __init__(self, stick_id: str, name: str = "", cloud_mode: CloudMode | str = CloudMode.OFF, *,
                  inverter_id: str | None = None, upload_buffer: int = 288,
-                 collection_mode: CollectionMode | str = CollectionMode.CLOUD,
-                 cloud_collection: list[str] | None = None, collection_tripped: str | None = None,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone()) -> None:
         self.stick_id = stick_id
         self.own_request_id = stick.own_request_id(stick_id)  # one topic for all of wattwatch's own reads
@@ -117,16 +102,7 @@ class StickLink:
         self.last_seen: float | None = None
         self.stats = {"to_cloud": 0, "from_cloud": 0, "dropped": 0, "kept_local": 0, "buffered": 0,
                       "local_replies": 0, "requests": 0, "request_errors": 0, "replayed": 0,
-                      "registrations_repeated": 0, "narrowed": 0}
-        self.collection_mode = CollectionMode(collection_mode)
-        self.cloud_collection = list(cloud_collection) if cloud_collection else None  # the cloud's last list
-        self.collection_tripped = collection_tripped  # why the guard went back to the cloud's list
-        self.collection_in_use: list[str] | None = None  # the reads of the stick's last live upload
-        self.on_collection: Callable[[dict[str, Any]], None] | None = None  # values to keep across restarts
-        self.shutting_down = False  # wattwatch is stopping: a detach then is not the stick going away
-        self._collection_sent = False  # a read list went to the stick in this session
-        self._wide_since: float | None = None  # monotonic time the stick's uploads began to show the wide list
-        self._strikes = 0
+                      "registrations_repeated": 0}
         self.saved_register: dict[str, Any] | None = None  # the stick's last registration, without traceId
         self.on_register: Callable[[dict[str, Any]], None] | None = None
         self._cloud_session = 0
@@ -153,13 +129,6 @@ class StickLink:
         was = self.publish is not None
         self.publish = None
         self.attached_at = None
-        if was and not self.shutting_down and self._wide_since is not None \
-                and time.monotonic() - self._wide_since < WIDE_TRIAL:
-            minutes = round((time.monotonic() - self._wide_since) / 60)
-            self._trip(f"the stick went away {minutes} min after it began reading the wide list")
-        self._wide_since = None
-        self._strikes = 0
-        self._collection_sent = False
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(LinkError("stick disconnected"))
@@ -182,49 +151,10 @@ class StickLink:
             if self.on_cloud_mode:
                 self.on_cloud_mode(mode)
 
-    def set_collection_mode(self, mode: CollectionMode | str) -> None:
-        """Set the read list mode; also clears a guard's return to the cloud's list. The stick gets the list
-        after its next live upload (or at its next connect, if it does not take one sent unasked)."""
-        self.collection_mode = CollectionMode(mode)
-        self.collection_tripped = None
-        self._collection_sent = False
-        self._strikes = 0
-        log.info("%s: collection mode %s", self.name, self.collection_mode)
-
-    def wanted_collection(self) -> list[str] | None:
-        """The read list the stick should have: the wide one in `wide` mode (unless the guard went back), else
-        the cloud's own; None while the cloud's list is unknown."""
-        cloud = self.cloud_collection
-        if not cloud:
-            return None
-        if self.collection_mode == CollectionMode.WIDE and not self.collection_tripped:
-            return collection.widen(cloud) or cloud
-        return cloud
-
-    def collection_view(self) -> dict[str, Any]:
-        in_use, cloud = self.collection_in_use, self.cloud_collection
-        state = (None if not in_use else "wide" if collection.is_wide(in_use, cloud)
-                 else "cloud" if in_use == cloud else "other")
-        return {"mode": str(self.collection_mode), "in_use": state, "frames": len(in_use or []),
-                "tripped": self.collection_tripped}
-
-    def _trip(self, why: str) -> None:
-        if self.collection_tripped:
-            return
-        self.collection_tripped = why
-        self._wide_since = None
-        self._strikes = 0
-        self._collection_sent = False
-        if self.on_collection:
-            with contextlib.suppress(Exception):
-                self.on_collection({"collection_tripped": why})
-        self._event("collection", f"back to the cloud's read list: {why}", reason=why)
-
     def describe(self) -> dict[str, Any]:
         return {"stick_id": self.stick_id, "attached": self.attached, "online": self.online,
                 "inverter_sn": self.inverter_sn, "cloud_mode": str(self.cloud_mode),
-                "buffered_uploads": len(self._buffer), "stick_status": dict(self.stick_status),
-                "collection": self.collection_view(), **self.stats}
+                "buffered_uploads": len(self._buffer), "stick_status": dict(self.stick_status), **self.stats}
 
     def _event(self, kind: str, message: str, **data: Any) -> None:
         log.info("%s: %s", self.name, message)
@@ -262,7 +192,7 @@ class StickLink:
     async def _send_local(self, suffix: str, message: dict[str, Any]) -> asyncio.Future[None] | None:
         """Everything wattwatch itself sends to the stick goes through the read-only guard here."""
         try:
-            safety.check_local_message(message, frozenset(self.cloud_collection or ()))
+            safety.check_local_message(message)
         except safety.ReadOnlyViolation as e:
             self._event("guard", f"blocked a message to the stick: {e}", method=message.get("method"))
             raise
@@ -444,9 +374,7 @@ class StickLink:
             age = self.upload_age(params)
             replay = age is not None and age > REPLAY_AGE
             self._traffic("stick", suffix, payload, "replay" if replay else "upload")
-            await self._forward_up(suffix, self._for_cloud(message, params, content, payload), bufferable=True)
-            if not replay:
-                self._observe_collection(content)
+            await self._forward_up(suffix, payload, bufferable=True)
             if replay:
                 self.stats["replayed"] += 1
                 words = self._words(content)
@@ -519,86 +447,6 @@ class StickLink:
             self._event("cloud", f"the cloud did not answer {func} in time", func=func)
             await self._fallback_answer(func, trace_id, params)
 
-    # ----- the stick's own read list -----
-
-    def _for_cloud(self, message: dict[str, Any], params: dict[str, Any], content: list[dict[str, Any]],
-                   payload: bytes) -> bytes:
-        """An upload as the cloud gets it: the answers to the cloud's own read list."""
-        if not self.cloud_collection:
-            return payload
-        narrowed = collection.narrow(content, self.cloud_collection)
-        if narrowed is None:
-            return payload
-        self.stats["narrowed"] += 1
-        return stick.dumps({**message, "params": {**params, "content": narrowed}})
-
-    def _observe_collection(self, content: list[dict[str, Any]]) -> None:
-        """A live upload shows which list the stick reads: check the wide one, and send the wanted list once
-        per session when the stick has another."""
-        if not isinstance(content, list):
-            return
-        in_use = [str(i.get("cmd", "")).upper() for i in content if isinstance(i, dict)]
-        self.collection_in_use = in_use
-        cloud = self.cloud_collection
-        if not cloud:
-            return
-        if collection.is_wide(in_use, cloud):
-            if self._wide_since is None:
-                self._wide_since = time.monotonic()
-                self._event("collection", f"the stick reads the wide list ({len(in_use)} reads)")
-            missing = collection.unanswered(content)
-            if missing and len(missing) < len(in_use):  # some answered: the inverter is up and rejects these
-                self._strikes += 1
-                if self._strikes >= WIDE_STRIKES:
-                    self._trip(f"the inverter did not answer {', '.join(missing)}")
-            else:
-                self._strikes = 0
-        else:
-            self._wide_since = None
-            self._strikes = 0
-        wanted = self.wanted_collection()
-        if wanted and in_use != wanted and not self._collection_sent and self.publish \
-                and self.cloud_mode == CloudMode.MIRROR:
-            self._collection_sent = True
-            self._background(self._send_collection(wanted))
-
-    async def _send_collection(self, wanted: list[str]) -> None:
-        """Send the stick a read list it did not ask for (it asks only when it connects). Whether it takes it
-        shows in its next upload; if not, it gets the list at its next connect."""
-        suffix, message = stick.stick_down(str(uuid.uuid4()), collection.REPLY_DATA, {"data": {"collection": wanted}})
-        kind = "wide" if collection.is_wide(wanted, self.cloud_collection) else "cloud's"
-        try:
-            await self._send_local(suffix, message)
-        except (LinkError, ConnectionError, safety.ReadOnlyViolation) as e:
-            log.info("%s: could not send the %s read list: %s", self.name, kind, e)
-            return
-        self._event("collection", f"sent the stick the {kind} read list ({len(wanted)} reads) unasked")
-
-    async def _hand_collection(self, suffix: str, payload: bytes, message: dict[str, Any],
-                               cloud_list: list[str]) -> None:
-        """The cloud's answer to the stick's request for its read list: remember the list, and hand the stick
-        the wanted one (the wide one in `wide` mode)."""
-        if not self.publish:
-            return
-        if cloud_list != self.cloud_collection:
-            self.cloud_collection = cloud_list
-            if self.on_collection:
-                with contextlib.suppress(Exception):
-                    self.on_collection({"cloud_collection": cloud_list})
-        wanted = self.wanted_collection()
-        if not wanted or wanted == cloud_list:
-            if self.collection_mode == CollectionMode.WIDE and not self.collection_tripped:
-                self._event("collection", "no wide stand-in for the cloud's read list; the stick keeps the cloud's")
-            await self.publish(suffix, payload)
-            return
-        try:
-            await self._send_local(suffix, collection.with_frames(message, wanted))
-        except safety.ReadOnlyViolation:
-            await self.publish(suffix, payload)  # the cloud's own list, unchanged
-            return
-        self._collection_sent = True
-        log.info("%s: handed the stick the wide read list (%d reads)", self.name, len(wanted))
-
     # ----- from the vendor cloud -----
 
     def cloud_session_started(self) -> None:
@@ -657,10 +505,6 @@ class StickLink:
             if trace_id in self._repeated:
                 self._repeated.discard(trace_id)
                 return  # the answer to wattwatch's repeat of the registration: the stick did not ask
-            cloud_list = collection.frames(message)
-            if cloud_list is not None and message is not None:
-                await self._hand_collection(suffix, payload, message, cloud_list)
-                return
             await self.publish(suffix, payload)
             return
         if method == stick.METHOD_DOWN:

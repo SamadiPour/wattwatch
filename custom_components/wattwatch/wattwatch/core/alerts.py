@@ -252,8 +252,6 @@ class AlertEngine:
                                      kind=kind, active=data.get("active", []), at=data.get("at", {}))
         elif kind == "guard" and self._wanted("guard"):
             await self.notifier.send(f"wattwatch {device}", f"read-only guard: {message}", kind=kind)
-        elif kind == "collection" and message.startswith("back to") and self._wanted("collection"):
-            await self.notifier.send(f"wattwatch {device}", f"stick read list: {message}", kind=kind)
         elif kind == "cloud" and message.startswith("dropped") and self._wanted("cloud_dropped"):
             now = time.monotonic()
             if now - self._last_dropped.get(device, -DROPPED_EVERY) >= DROPPED_EVERY:

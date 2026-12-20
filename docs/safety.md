@@ -8,9 +8,7 @@
   `StickLink._send_local`, the only path for wattwatch's own messages to the stick. It lets through only
   - Modbus passthrough whose every frame is a CRC-valid 0x03 read of slave 1, inside the register map's own
     address ranges, and
-  - answers to the stick's startup requests (registration, time sync, "no firmware update"), and
-  - a read list for the stick's own uploads (`cloud.collection = "wide"`) whose every frame is a 0x03 read of
-    slave 1 of at most 16 registers, inside the register map's ranges or one of the cloud's own list's frames.
+  - answers to the stick's startup requests (registration, time sync, "no firmware update").
   Anything else raises `ReadOnlyViolation`, is not sent, and is reported (event, alert).
 - **No controls.** The Home Assistant integration and MQTT discovery create sensors and binary sensors only.
   The one select (cloud relay mode) changes wattwatch, not the inverter.

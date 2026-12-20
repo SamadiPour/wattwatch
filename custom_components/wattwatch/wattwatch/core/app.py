@@ -11,8 +11,8 @@ from typing import Any
 
 from .. import __version__
 from ..config import Config, split_listen
-from ..protocol import collection, stick
-from ..transports.link import CloudMode, CollectionMode, StickLink
+from ..protocol import stick
+from ..transports.link import CloudMode, StickLink
 from ..transports.server import CloudSettings, ServerSettings, StickServer
 from .alerts import AlertEngine
 from .bus import Bus
@@ -72,12 +72,8 @@ class App:
         mode = saved.get("cloud_mode") or self.cfg.cloud.mode
         if mode != self.cfg.cloud.mode:
             log.info("%s: cloud mode %s (set at runtime; config says %s)", device_id, mode, self.cfg.cloud.mode)
-        collection = saved.get("collection") or self.cfg.cloud.collection
         link = StickLink(stick_id, device_id, CloudMode(mode), inverter_id=saved.get("inverter_id"),
-                         upload_buffer=self.cfg.cloud.buffer_uploads, collection_mode=CollectionMode(collection),
-                         cloud_collection=saved.get("cloud_collection"),
-                         collection_tripped=saved.get("collection_tripped"))
-        link.on_collection = lambda values: self.state.update(stick_id, **values)
+                         upload_buffer=self.cfg.cloud.buffer_uploads)
         link.on_inverter_id = lambda i: self.state.update(stick_id, inverter_id=i)
         link.saved_register = saved.get("register")
         link.on_register = lambda r: self.state.update(stick_id, register=r)
@@ -95,8 +91,6 @@ class App:
         log.info("device %s = stick %s", device_id, stick_id)
         if self.db and not link.saved_register:
             self._spawn(self._register_from_raw(link, device_id, stick_id))
-        if self.db and not link.cloud_collection:
-            self._spawn(self._collection_from_raw(link, device_id, stick_id))
         if self.db:
             self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
             self.stored.setdefault(device_id, {"id": device_id, "name": device_id, "first_seen": time.time()})
@@ -113,16 +107,6 @@ class App:
         link.saved_register = {k: v for k, v in message.items() if k not in ("traceId", "localDateTime")}
         self.state.update(stick_id, register=link.saved_register)
 
-    async def _collection_from_raw(self, link: StickLink, device_id: str, stick_id: str) -> None:
-        """No cloud read list in state.json (it is kept there since 0.6.0): take the cloud's latest one from the
-        stored raw messages, since the stick asks for it only when it connects."""
-        rows = await self.db.raw(device_id, kinds=[collection.REPLY_DATA], direction="cloud", limit=1)
-        frames = collection.frames(rows[0].get("message")) if rows else None
-        if link.cloud_collection or not frames:
-            return
-        link.cloud_collection = frames
-        self.state.update(stick_id, cloud_collection=frames)
-
     def device_ids(self) -> list[str]:
         """Connected inverters first, then ones only in the database."""
         return [*self.runners, *(d for d in self.stored if d not in self.runners)]
@@ -133,16 +117,6 @@ class App:
         override = None if mode == CloudMode(self.cfg.cloud.mode) else str(mode)
         self.state.update(runner.link.stick_id, cloud_mode=override)
         runner.link.set_cloud_mode(mode)
-        self.status_changed(runner)
-
-    def set_collection_mode(self, device_id: str, mode: str) -> None:
-        """Set the stick's read list mode at runtime (kept in state.json); clears a guard's return to the
-        cloud's list."""
-        runner = self.runners[device_id]
-        mode = CollectionMode(mode)
-        override = None if mode == CollectionMode(self.cfg.cloud.collection) else str(mode)
-        self.state.update(runner.link.stick_id, collection=override, collection_tripped=None)
-        runner.link.set_collection_mode(mode)
         self.status_changed(runner)
 
     def _relay_changed(self, stick_id: str) -> None:
@@ -168,7 +142,6 @@ class App:
             "readings_dropped": runner.readings_dropped,
             "stick_signal": st.get("signalStrength"), "stick_upload_minutes": st.get("dataUploadCycle"),
             "stick_clock_offset": None if link.clock_offset is None else round(link.clock_offset, 1),
-            "collection": link.collection_view(),
             **{k: v for k, v in link.stats.items()},
         }
 
@@ -360,8 +333,6 @@ class App:
 
     async def stop(self) -> None:
         self._stopping = True
-        for link in self.links.values():
-            link.shutting_down = True  # closing the stick's session is not the stick going away
         for t in list(self._tasks):
             t.cancel()
         for t in list(self._tasks):

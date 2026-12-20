@@ -22,7 +22,6 @@ resolver = ""                # DNS server for finding the real broker when your 
                              # to the stick, e.g. "1.1.1.1"
 verify_tls = true            # wattwatch checks the cloud's certificate (the stick itself does not)
 buffer_uploads = 288         # periodic uploads held while the cloud is unreachable (288 = a day at 5 min)
-collection = "cloud"         # the stick's own read list: "cloud", or "wide" to read the values it leaves out (mirror)
 
 [poll]
 interval = 30                # seconds between reads of the live values; 0 = only the stick's own uploads

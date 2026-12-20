@@ -19,10 +19,20 @@ and validated by wattseek-wifi/-ble.
 
 | Method | Direction | Purpose |
 |---|---|---|
-| `thing.event.stickUp.post` | up | `sub.device.register`, `stick.time.sync.request`, `ota.upgrade.request`, `stick.data.collection.request` (and on newer firmware `stick.alarm.collection.request`) (each repeated about every 16 s until answered; no data until then), `stick.status` (Wi-Fi, signal, upload cycle) |
-| `thing.service.stickDownCmd` | down | The answers: `sub.device.register.response` (hands out the inverter id), `stick.time.sync.response`, `ota.upgrade.response`, `stick.data.collection.response` (`body.data.collection`: the RTU read frames of the stick's uploads, [stick.md](stick.md#the-sticks-own-read-list)) |
+| `thing.event.stickUp.post` | up | `sub.device.register`, `stick.time.sync.request`, `ota.upgrade.request` (each repeated about every 16 s until answered; no data until then), `stick.status` (Wi-Fi, signal, upload cycle) |
+| `thing.service.stickDownCmd` | down | The answers: `sub.device.register.response` (hands out the inverter id), `stick.time.sync.response`, `ota.upgrade.response` |
 | `thing.service.down` | down | Modbus passthrough: `params.cmds` = RTU frames as hex (slave 1, CRC included), `params.executeId`. The stick answers only the first 10 frames and drops the rest without a word, so wattwatch sends at most 10 per message, none reading more than 16 registers (the cloud never does). The stick answers, waits for the broker's PUBACK of the answer, and only then PUBACKs the request; the vendor's broker sends the next request only after that, and so does wattwatch, 2 s later |
 | `thing.event.up.post` | up | `params.content` = `[{cmd, data}]` raw RTU answers; with the request's `executeId`, or without one for the periodic upload (the reads of its read list every `dataUploadCycle` minutes, 5 by default) |
+
+The stick's read list: at every connect the stick asks `stick.data.collection.request` (and on newer firmware
+`stick.alarm.collection.request`), and the cloud answers with `stick.data.collection.response` (or
+`stick.alarm.collection.response`), `body.data.collection` = RTU read frames as hex. The stick runs that list
+against the inverter every 6 s (`dataCollectionCycle` 0.1 min in its `stick.status`) and its periodic upload is
+the list's answers; it asks only when it connects. Seen in 2026-12 on a MARSRIVA stick (firmware 1.0.3.3.7): 17
+reads, 0x0000+10, 0x0010+2, 0x001A+2, 0x0044+1, 0x0046+4, 0x0050+4, 0x0058+6, 0x0080+2, 0x0084+2, 0x008F+4,
+0x0096+3, 0x0140+1, 0x0195+3, 0x019B+2, 0x01B7+16, 0x0221+8, 0x0275+8; the alarm list 0x0046+4 and 0x0091+2,
+uploaded when they change. The stick also takes a collection response it did not ask for. Do not change the list:
+[stick.md](stick.md#never-change-the-sticks-read-list).
 
 wattwatch tells its own answers from the cloud's by the `executeId`: it generates its own (19 digits, like the
 cloud's), remembers them for 15 minutes, and never forwards an answer carrying one.
