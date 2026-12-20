@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+- The stick's own read list (`cloud.collection`, default `cloud`, unchanged behaviour). With `wide`, in
+  `mirror` mode, wattwatch hands the stick a wider list than the cloud's when the stick asks for it at connect:
+  as many reads, none over 16 registers, covering the cloud's reads and also the inverter state, charge stage,
+  temperatures, fan, DC bus and BMS block that the cloud's list leaves out. The stick reads those itself, so
+  `poll.interval = 0` (for sticks that freeze under polling) no longer leaves them stale. Uploads go to the
+  cloud as the answers to its own list, rebuilt from the same register values. A stick already connected gets
+  the list once, unasked. A guard goes back to the cloud's list, with an alert (`collection`), when the inverter
+  rejects wide reads in two uploads in a row or the stick drops within 2 hours of taking the list; setting the
+  mode again re-arms it. `GET`/`PUT /api/v1/devices/{id}/collection`; status carries `collection` and a
+  `narrowed` counter.
+- The read-only guard lets through such read lists only: 0x03 reads of slave 1, at most 16 registers, inside
+  the register map or one of the cloud's own frames.
+- The edge is unchanged.
+
 ## 0.5.2
 
 - One request at a time, as the vendor's broker sends them: a request to the stick (wattwatch's own reads and

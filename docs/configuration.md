@@ -19,6 +19,7 @@ stay out of the file. Unknown settings are an error.
 | | `resolver` | | A DNS server to ask directly for the real broker, when your override is not scoped to the stick |
 | | `verify_tls` | `true` | wattwatch checks the cloud's certificate |
 | | `buffer_uploads` | `288` | Periodic uploads held while the cloud is unreachable (a day at 5 min) |
+| | `collection` | `cloud` | The stick's own read list: `cloud` (the cloud's, unchanged) or `wide` (wider reads that also cover the values the cloud's list leaves out, while the cloud still gets the answers to its own; `mirror` mode only, [stick.md](stick.md#the-sticks-own-read-list)) |
 | `[poll]` | `interval` | `30` | Seconds between reads of the live values; `0` = only the stick's own uploads |
 | | `medium_every` | `300` | Energy counters, temperatures, charge stage |
 | | `slow_every` | `900` | Settings (shown read-only) |
@@ -41,7 +42,7 @@ stay out of the file. Unknown settings are an error.
 | | `cors` | `false` | Answer cross-origin requests (for a dashboard served elsewhere) |
 | `[alerts]` | `telegram_token`, `telegram_chat`, `webhook`, `ntfy` | | Where alerts go |
 | | `stick_offline_minutes`, `cloud_down_minutes`, `stale_minutes` | 15, 30, 15 | How long a problem lasts before it alerts |
-| | `on` | all | Which alerts: `stick`, `cloud`, `stale`, `guard`, `cloud_dropped`, `fault`, `alarm`, `rules` |
+| | `on` | all | Which alerts: `stick`, `cloud`, `stale`, `guard`, `cloud_dropped`, `collection` (the wide read list's guard went back to the cloud's), `fault`, `alarm`, `rules` |
 | | `builtin_rules` | `true` | The built-in rules: battery low (SOC < 20 % for 2 min), almost empty (< 10 %), overloaded (load > 90 % for 1 min), hot (inverter > 75 °C for 2 min) |
 | `[[alerts.rules]]` | `name`, `when`, `for`, `severity`, `repeat`, `devices`, `enabled` | | A rule of your own: fires when `when` has held for `for` (`"2m"`), repeats every `repeat` while it holds (`"0"` = never), sends a note when it clears. `when` is an expression over the reading keys ([api.md](api.md)): `battery_soc < 30 and grid_voltage < 90`, `inverter_state == "battery_mode"`, `faults`, `(load_power - output_power) > 200`; a value the reading does not have makes it false |
 | `[influxdb]` | `enabled`, `url`, `version` (1 or 2), `org`, `bucket`, `token` (v2), `database`, `username`, `password` (v1), `measurement`, `batch_seconds` | off | Write every reading and event to InfluxDB (line protocol, batched, held while InfluxDB is unreachable) |

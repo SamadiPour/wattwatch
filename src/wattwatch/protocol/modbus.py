@@ -3,7 +3,8 @@
 The stick runs raw RTU frames (hex, CRC included) against the inverter and returns the inverter's raw
 answers, so wattwatch builds and checks the frames itself. Adapted from dimagord/wattseek-wifi (MIT).
 
-There is deliberately no write builder anywhere in wattwatch: `build_read` is the only frame builder,
+There is deliberately no write builder anywhere in wattwatch: `build_read` is the only request builder
+(`read_answer` rebuilds an inverter's answer for the cloud's copy of an upload and never goes to the stick),
 and `tests/test_safety.py` fails if a write builder ever appears.
 """
 
@@ -37,6 +38,16 @@ def build_read(start: int, count: int, slave: int = SLAVE) -> bytes:
     if not 0 <= start <= 0xFFFF or not 1 <= count <= MAX_READ or start + count > 0x10000:
         raise ValueError(f"bad read {start:#06x}+{count}")
     body = bytes([slave, FC_READ_HOLDING]) + start.to_bytes(2, "big") + count.to_bytes(2, "big")
+    return body + crc16(body)
+
+
+def read_answer(slave: int, function: int, regs: list[int]) -> bytes:
+    """The inverter's answer to a read, rebuilt from register values (never sent to the stick: it makes the
+    cloud's copy of an upload, see collection.narrow)."""
+    if function not in (FC_READ_HOLDING, FC_READ_INPUT) or not 1 <= len(regs) <= MAX_READ:
+        raise ValueError(f"not a read answer: function {function:#x}, {len(regs)} registers")
+    data = b"".join((r & 0xFFFF).to_bytes(2, "big") for r in regs)
+    body = bytes((slave, function, len(data))) + data
     return body + crc16(body)
 
 

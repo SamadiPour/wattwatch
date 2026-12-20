@@ -11,8 +11,8 @@ cloud.
 | Connection | MQTT 3.1.1 over TLS to `iot-broker-eur.ifpserver.com:8883` (EU region). It does **not** check the server's certificate |
 | Identity | Client id = username = the stick id (19 digits); a per-device password set by the vendor |
 | Topics | Publishes `/sys/<product_key>/<stick_id>/thing/post`; subscribes to `/sys/<product_key>/<stick_id>/rpc/request/+` |
-| Startup | Asks for sub-device registration, time sync and a firmware check, and repeats each request until answered |
-| Uploads | 17 fixed reads every 5 minutes, unasked; buffered and replayed after a disconnect |
+| Startup | Asks for sub-device registration, time sync, a firmware check and its read list, and repeats each request until answered |
+| Uploads | The read list the cloud handed it at connect (17 reads), every 5 minutes, unasked; buffered and replayed after a disconnect |
 | Without wattwatch | The vendor cloud can read the inverter, send it any Modbus command (writes included) and push firmware |
 
 ## 1. Send the stick to wattwatch
@@ -81,6 +81,35 @@ the cloud must see the registration, or it lists the inverter as offline even wh
 cloud does not answer within 5 s, wattwatch answers itself: time sync and "no firmware" always, the
 registration only with the inverter id the cloud handed out before (cached in `state.json`). It never invents
 an id in `readonly` or `mirror` mode; without a cached one the stick simply asks again.
+
+### The stick's own read list
+
+At every connect the stick asks the cloud which Modbus reads to make (`stick.data.collection.request`); the
+cloud answers with a list of RTU read frames (`stick.data.collection.response`), which the stick runs against
+the inverter every few seconds and uploads every few minutes. It asks only when it connects. The cloud's list
+(17 reads of at most 16 registers each, as seen in 2026-12) covers serial and versions, faults, grid, load,
+battery, PV, the BMS's SOC, SOH and limits, and the energy counters; it leaves out the inverter state, the
+charge stage, the temperatures, the fan, the DC bus and most of the BMS block. wattwatch's own polls read
+those, but on some sticks frequent requests freeze the stick (it stops answering after about an hour of
+60-second polling), so `poll.interval = 0` leaves them stale.
+
+With `cloud.collection = "wide"` (in `mirror` mode) wattwatch hands the stick a wide list instead of the
+cloud's: the same number of reads, none longer than 16 registers, each one a read the stick already makes or
+a wider one that covers it (`protocol/collection.py`). The stick then reads the missing values itself, with no
+extra requests. Every upload goes to the cloud as the answers to the cloud's own list, rebuilt from the same
+register values, so the cloud and the app see what they asked for. If the cloud's list changes and the wide
+one would no longer cover it in as many reads, the stick gets the cloud's list unchanged.
+
+The stick gets the wide list at its next connect. If it is connected when the mode changes (or wattwatch
+starts), wattwatch sends the list once, unasked, after the stick's next upload; whether the stick takes it then
+shows in its following upload (`GET /api/v1/devices/{id}/collection`, `in_use`). A guard goes back to the
+cloud's list, with an alert (`collection`), when the inverter rejects some of the wide reads in two uploads in
+a row, or when the stick goes away within 2 hours of starting to read the wide list. It stays on the cloud's
+list until the mode is set again:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $TOKEN" -d '{"mode":"wide"}' http://localhost:8080/api/v1/devices/inverter/collection
+```
 
 ## 4. Updates without dropping the stick: the edge
 

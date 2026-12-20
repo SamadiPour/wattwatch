@@ -14,7 +14,7 @@ from ..protocol import registers
 from ..sinks import prometheus
 from ..storage import export as ex
 from ..storage.schema import HISTORY_FIELDS
-from ..transports.link import CloudMode
+from ..transports.link import CloudMode, CollectionMode
 from .server import HttpError, Request, Response, Router, json_response
 
 if TYPE_CHECKING:
@@ -153,6 +153,23 @@ def register(r: Router, app: App) -> None:
             raise HttpError(409, "the inverter's stick is not connected; the mode can change once it is")
         app.set_cloud_mode(d, mode)
         return json_response(app.device_view(d))
+
+    async def collection_get(req: Request) -> Response:
+        d = device_id(req)
+        return json_response({**(app.device_view(d)["status"].get("collection") or {}),
+                              "config_mode": app.cfg.cloud.collection})
+
+    async def collection_put(req: Request) -> Response:
+        d = device_id(req)
+        mode = req.json().get("mode")
+        try:
+            CollectionMode(mode)
+        except ValueError as e:
+            raise HttpError(400, 'expected {"mode": "cloud" | "wide"}') from e
+        if d not in app.runners:
+            raise HttpError(409, "the inverter's stick is not connected; the mode can change once it is")
+        app.set_collection_mode(d, mode)
+        return json_response(app.device_view(d)["status"]["collection"])
 
     async def raw(req: Request) -> Response:
         """Every register word seen (with where and when it came from, and the reading key it feeds) and the
@@ -299,5 +316,7 @@ def register(r: Router, app: App) -> None:
     r.add("GET", "/api/v1/devices/{id}/cloud", cloud_get)
     r.add("GET", "/api/v1/devices/{id}/raw", raw)
     r.add("PUT", "/api/v1/devices/{id}/cloud", cloud_put, change=True)
+    r.add("GET", "/api/v1/devices/{id}/collection", collection_get)
+    r.add("PUT", "/api/v1/devices/{id}/collection", collection_put, change=True)
     r.add("POST", "/api/v1/devices/{id}/read", read_now, change=True)
     r.add("PUT", "/api/v1/sinks/{name}", sink_put, change=True)

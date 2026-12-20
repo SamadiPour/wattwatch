@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from .transports.link import CloudMode
+from .transports.link import CloudMode, CollectionMode
 
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -50,6 +50,7 @@ class Cloud:
     resolver: str = ""
     verify_tls: bool = True
     buffer_uploads: int = 288
+    collection: str = "cloud"  # the stick's own read list: the cloud's ("cloud") or the wide one ("wide")
 
 
 @dataclass(slots=True)
@@ -139,8 +140,8 @@ class Alerts:
     stick_offline_minutes: float = 15.0
     cloud_down_minutes: float = 30.0
     stale_minutes: float = 15.0
-    on: list[str] = field(default_factory=lambda: ["stick", "cloud", "guard", "cloud_dropped", "fault",
-                                                   "alarm", "stale", "rules"])
+    on: list[str] = field(default_factory=lambda: ["stick", "cloud", "guard", "cloud_dropped", "collection",
+                                                   "fault", "alarm", "stale", "rules"])
     builtin_rules: bool = True  # the built-in rules (core/alerts.py BUILTIN): low battery, overload, heat
     rules: list[Rule] = field(default_factory=list)
 
@@ -207,6 +208,7 @@ def from_dict(raw: dict[str, Any]) -> Config:
             raise ValueError(f"unknown setting {key!r}")
     cfg = Config(**kw)
     CloudMode(cfg.cloud.mode)  # validates
+    CollectionMode(cfg.cloud.collection)
     if cfg.web.auth not in ("changes", "all", "none"):
         raise ValueError("web.auth must be changes, all or none")
     return cfg

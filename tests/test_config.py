@@ -23,6 +23,10 @@ def test_env_expansion_and_validation(monkeypatch):
         config.from_dict({"mqtt": {"hostname": "x"}})
     with pytest.raises(ValueError):
         config.from_dict({"bogus": 1})
+    assert config.from_dict({}).cloud.collection == "cloud"
+    assert config.from_dict({"cloud": {"collection": "wide"}}).cloud.collection == "wide"
+    with pytest.raises(ValueError):
+        config.from_dict({"cloud": {"collection": "everything"}})
 
 
 def test_device_for():

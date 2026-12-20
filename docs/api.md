@@ -62,10 +62,12 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 | GET | `/api/v1/events/kinds` | Event kinds and counts |
 | GET | `/api/v1/devices/{id}/config` | The inverter's settings: latest and history (one entry per change) |
 | GET | `/api/v1/devices/{id}/cloud` | Cloud relay: mode, config mode, state, error, host, counters |
+| GET | `/api/v1/devices/{id}/collection` | The stick's read list: `mode`, `config_mode`, `in_use` (`wide`, `cloud`, `other`, or null before the first upload), `frames`, `tripped` (why the guard went back to the cloud's list) |
 | GET | `/api/v1/devices/{id}/raw` | Every register word seen (address, value, source, age, the reading key it feeds) and the stored raw messages between the stick, wattwatch and the cloud (`frames`, `kinds`, `direction`, `from`, `to`) |
 | POST ✎ | `/api/v1/devices/{id}/read` | `{"what": "live" \| "counters" \| "settings" \| "all"}`: read now (reads only); 409 while the stick is not connected |
 | PUT ✎ | `/api/v1/sinks/{name}` | `{"enabled": true \| false}`: switch an output (`mqtt`, `influxdb`) on or off; remembered |
 | PUT ✎ | `/api/v1/devices/{id}/cloud` | `{"mode": "off" \| "readonly" \| "mirror"}`: changes wattwatch's relay, never the inverter. 409 while the stick is not connected |
+| PUT ✎ | `/api/v1/devices/{id}/collection` | `{"mode": "cloud" \| "wide"}`: the stick's own read list ([stick.md](stick.md#the-sticks-own-read-list)); also re-arms the list's guard. 409 while the stick is not connected |
 | GET | `/api/v1/export` | Download: `format=csv\|jsonl\|json\|influx`, `table=samples\|events\|daily\|settings`, `device`, range, `utc=1` |
 | GET | `/api/v1/stream` | Server-Sent Events: `reading`, `status`, `event`; `device=` filters, `topics=` selects. The latest reading of each inverter comes first |
 
