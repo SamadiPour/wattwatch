@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.3
+
+- The wide read list is now wattwatch's whole read plan, every block its polls read (and the inverter answered on
+  hardware): live values, energy, the BMS block, PV totals, the output block, the settings block, serial and
+  versions, plus the cloud's reads it does not cover; 26 reads on a MARSRIVA stick, about 2.4 KB an upload. It is
+  no longer capped at the cloud's number of reads (at most 32, none over 16 registers). With polling off the
+  dashboard then has everything the polls gave, from the stick's own uploads. Supersedes 0.6.2's list (0.6.2's
+  merged 0x008F+15 read is gone: every read is one the polls made). The edge is unchanged.
+
 ## 0.6.2
 
 - The wide read list also covers the output block (0x0218+15: output voltage, frequency, current, power and

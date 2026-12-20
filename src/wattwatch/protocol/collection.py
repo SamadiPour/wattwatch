@@ -7,9 +7,9 @@ inverter's answers. The cloud's list leaves out values wattwatch shows (the inve
 temperatures, fan, DC bus, most of the BMS block), and reading them with wattwatch's own requests is what
 freezes the stick (docs/stick.md).
 
-With `cloud.collection = "wide"` wattwatch hands the stick `widen(cloud list)` instead: the same number of
-frames, each one a read the stick already makes or a wider one that covers it, so the stick does the reading
-itself and is sent no extra requests. Before an upload goes to the cloud, `narrow()` turns it back into the
+With `cloud.collection = "wide"` wattwatch hands the stick `widen(cloud list)` instead: every read of
+wattwatch's own read plan plus the cloud's reads it does not cover, so the stick does all the reading itself and
+is sent no extra requests. Before an upload goes to the cloud, `narrow()` turns it back into the
 answers to the cloud's own list, rebuilt from the same register values, so the cloud sees what it asked for.
 """
 
@@ -17,35 +17,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import modbus
+from . import modbus, registers
 
 FUNC_DATA = "stick.data.collection.request"
 REPLY_DATA = "stick.data.collection.response"
 
 MAX_REGISTERS = 16  # the longest read the cloud ever hands the stick; the wide list keeps to it
+MAX_READS = 32  # a wide list longer than this is not handed out
 
 Span = tuple[int, int]
-# Every span is a read wattwatch made on hardware (its member blocks in registers.py), one of the cloud's own, or
-# (0x008F+15) part of the 0x0042+92 span wattwatch read before 0.5.0. Together they cover all of the cloud's list
-# (as seen in 2026-12) and the values it leaves out, in as many reads.
-WIDE: tuple[Span, ...] = (
-    (0x0000, 0x0A),  # serial (cloud's own)
-    (0x0010, 0x02),  # protocol version (cloud's own)
-    (0x001A, 0x02),  # firmware version (cloud's own)
-    (0x0042, 0x08),  # state, faults, alarms (cloud: 0x0044+1, 0x0046+4)
-    (0x0050, 0x0E),  # grid and load (cloud: 0x0050+4, 0x0058+6)
-    (0x0080, 0x0C),  # battery and BMS (cloud: 0x0080+2, 0x0084+2)
-    (0x008F, 0x0F),  # BMS status, fault and alarm words, PV (cloud: 0x008F+4, 0x0096+3)
-    (0x0150, 0x08),  # DC bus
-    (0x0176, 0x01),  # charge stage
-    (0x0190, 0x10),  # BMS block (cloud: 0x0195+3, 0x019B+2)
-    (0x01B7, 0x10),  # energy counters (cloud's own)
-    (0x0218, 0x0F),  # output voltage, frequency, current, power, load
-    (0x0221, 0x08),  # output energy (cloud's own)
-    (0x0275, 0x08),  # PV statistics (cloud's own)
-    (0x0320, 0x02),  # fan
-    (0x0330, 0x06),  # temperatures
-)
+# Every read of wattwatch's own read plan (registers.TIERS: the blocks it polled, all answered by the inverter on
+# hardware): live values, energy, BMS, PV totals, the settings block, serial and versions.
+WIDE: tuple[Span, ...] = tuple(sorted({block for plan in registers.TIERS.values()
+                                       for _, blocks in plan for block in blocks}))
 
 
 def frames(message: dict[str, Any] | None) -> list[str] | None:
@@ -85,18 +69,20 @@ def _covering(start: int, count: int, spans: tuple[Span, ...] | list[Span]) -> S
 
 
 def widen(cloud: list[str]) -> list[str] | None:
-    """The wide list for this cloud list: every WIDE span plus any cloud frame none of them covers, in address
-    order. None when the result would not be a safe stand-in for the cloud's list: a cloud frame that is not a
-    plain read, or more frames than the cloud's own list."""
+    """The wide list for this cloud list: every WIDE span plus any cloud frame none of them covers, without reads
+    another one already covers, in address order. None when the result would not be a safe stand-in for the
+    cloud's list: a cloud frame that is not a short plain read, or more than MAX_READS reads."""
     keep: list[Span] = []
     for f in cloud:
         read = _read(f)
-        if read is None:
+        if read is None or read[1] > MAX_REGISTERS:
             return None
         if _covering(*read, WIDE) is None and read not in keep:
             keep.append(read)
-    spans = sorted(set(WIDE) | set(keep))
-    if len(spans) > len(cloud):
+    union = set(WIDE) | set(keep)
+    spans = sorted(sp for sp in union if not any(o != sp and o[0] <= sp[0] and sp[0] + sp[1] <= o[0] + o[1]
+                                                 for o in union))
+    if len(spans) > MAX_READS:
         return None
     return [modbus.build_read(s, c).hex().upper() for s, c in spans]
 

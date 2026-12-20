@@ -42,7 +42,7 @@ def response(frames: list[str]) -> dict:
 
 def test_the_wide_list_stands_in_for_the_cloud_list():
     wide = collection.widen(CLOUD)
-    assert wide is not None and len(wide) == len(CLOUD)
+    assert wide is not None and len(wide) <= collection.MAX_READS
     spans = [read_of(f) for f in wide]
     assert spans == sorted(spans)
     assert all(c <= collection.MAX_REGISTERS for _, c in spans)
@@ -53,10 +53,21 @@ def test_the_wide_list_stands_in_for_the_cloud_list():
     safety.check_collection(wide, frozenset(CLOUD))
 
 
+def test_the_wide_list_reads_everything_the_polls_read():
+    """Every register of wattwatch's own read plan (what the polls of 0.5.2 read) is in the stick's reads."""
+    spans = [read_of(f) for f in collection.widen(CLOUD)]
+    for plan in registers.TIERS.values():
+        for _, blocks in plan:
+            for start, count in blocks:
+                for addr in range(start, start + count):
+                    assert any(s <= addr < s + c for s, c in spans), hex(addr)
+
+
 def test_the_wide_list_covers_what_the_cloud_list_leaves_out():
     spans = [read_of(f) for f in collection.widen(CLOUD)]
     for addr in (registers.STATE_ADDR, registers.CHARGE_STAGE_ADDR, 0x0154, 0x0088, 0x008B, 0x0198, 0x019A,
-                 0x0320, 0x0330, 0x0335, 0x0218, 0x0219, 0x021A, 0x021C, 0x0220, 0x0099, 0x009D):
+                 0x0320, 0x0330, 0x0335, 0x0218, 0x0219, 0x021A, 0x021C, 0x0220, 0x0099, 0x009D, 0x01A1, 0x01A2,
+                 0x0260, 0x026D, 0x4100, 0x414B, registers.CLOCK_ADDR):
         assert any(s <= addr < s + c for s, c in spans), hex(addr)
 
 
@@ -68,7 +79,9 @@ def test_wide_spans_are_reads_wattwatch_may_make():
 def test_no_wide_list_for_odd_cloud_lists():
     write = modbus.crc16(bytes([1, 6, 0x41, 2, 0, 1]))
     assert collection.widen([*CLOUD, (bytes([1, 6, 0x41, 2, 0, 1]) + write).hex()]) is None
-    assert collection.widen(CLOUD[:5]) is None  # the wide list would be longer than the cloud's
+    assert collection.widen([*CLOUD, modbus.build_read(0x0042, 0x11).hex()]) is None  # longer than 16
+    many = [modbus.build_read(0x5000 + i, 1).hex() for i in range(collection.MAX_READS)]
+    assert collection.widen([*CLOUD, *many]) is None  # more reads than MAX_READS
 
 
 def test_narrow_gives_the_cloud_the_answers_to_its_own_list():

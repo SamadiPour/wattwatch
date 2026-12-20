@@ -19,7 +19,7 @@ stay out of the file. Unknown settings are an error.
 | | `resolver` | | A DNS server to ask directly for the real broker, when your override is not scoped to the stick |
 | | `verify_tls` | `true` | wattwatch checks the cloud's certificate |
 | | `buffer_uploads` | `288` | Periodic uploads held while the cloud is unreachable (a day at 5 min) |
-| | `collection` | `cloud` | The stick's own read list: `cloud` (the cloud's, unchanged) or `wide` (wider reads that also cover the values the cloud's list leaves out, while the cloud still gets the answers to its own; `mirror` mode only, [stick.md](stick.md#the-sticks-own-read-list)) |
+| | `collection` | `cloud` | The stick's own read list: `cloud` (the cloud's, unchanged) or `wide` (the stick reads everything wattwatch's polls read, so polling can stay off, while the cloud still gets the answers to its own list; `mirror` mode only, [stick.md](stick.md#the-sticks-own-read-list)) |
 | `[poll]` | `interval` | `30` | Seconds between reads of the live values; `0` = only the stick's own uploads |
 | | `medium_every` | `300` | Energy counters, temperatures, charge stage |
 | | `slow_every` | `900` | Settings (shown read-only) |

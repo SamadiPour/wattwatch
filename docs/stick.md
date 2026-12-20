@@ -94,11 +94,13 @@ those, but on some sticks frequent requests freeze the stick (it stops answering
 60-second polling), so `poll.interval = 0` leaves them stale.
 
 With `cloud.collection = "wide"` (in `mirror` mode) wattwatch hands the stick a wide list instead of the
-cloud's: the same number of reads, none longer than 16 registers, each one a read the stick already makes or
-a wider one that covers it (`protocol/collection.py`). The stick then reads the missing values itself, with no
-extra requests. Every upload goes to the cloud as the answers to the cloud's own list, rebuilt from the same
-register values, so the cloud and the app see what they asked for. If the cloud's list changes and the wide
-one would no longer cover it in as many reads, the stick gets the cloud's list unchanged.
+cloud's: every read of wattwatch's own read plan (what its polls read: live values, energy, BMS, PV totals,
+output, settings, serial and versions), plus the cloud's reads it does not cover, none longer than 16
+registers (`protocol/collection.py`; 26 reads, about 2.4 KB an upload, on a MARSRIVA stick). The stick then
+reads everything itself, with no extra requests, and `poll.interval = 0` loses nothing. Every upload goes to
+the cloud as the answers to the cloud's own list, rebuilt from the same register values, so the cloud and the
+app see what they asked for. If the cloud's list changes so that the wide one would be odd (a read that is
+not a short plain read, or more than 32 reads), the stick gets the cloud's list unchanged.
 
 The stick gets the wide list at its next connect. If it is connected when the mode changes (or wattwatch
 starts), wattwatch sends the list once, unasked, after the stick's next upload; whether the stick takes it then
