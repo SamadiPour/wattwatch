@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+- **History charts: a grid outage is one shaded band again**, from the first reading without grid to the first with it,
+  the same span as the *Grid back after …* event. With readings further apart than the chart's steps (the stick's
+  5-minute uploads on the 1 h and 6 h ranges, polling off) it showed as a row of thin stripes.
+- The edge is unchanged.
+
 ## 0.7.0
 
 - **Removed the wide read list** (`cloud.collection`, 0.6.0-0.6.3), and its API (`/api/v1/devices/{id}/collection`),

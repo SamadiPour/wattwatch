@@ -732,11 +732,28 @@ class CanvasPlot {
     if (cur.length) out.push(cur);
     return out;
   }
+  /**
+   * The stretches where on(row) holds, as [from, to]. One lasts until the next reading that says otherwise (readings
+   * can be further apart than a bucket) or until the data has a gap; on(row) == null means not known, no change.
+   */
+  spans(on) {
+    const out = [];
+    let cur = null, last = null;
+    for (const r of this.rows) {
+      if (cur && r.t - last > this.gap) cur = null;
+      last = r.t;
+      const v = on(r);
+      if (!cur) { if (v) out.push(cur = [r.t, r.t + this.bucket]); }
+      else if (v || v == null) cur[1] = r.t + this.bucket;
+      else { cur[1] = r.t; cur = null; }
+    }
+    return out;
+  }
 }
 
 /**
  * Time series chart. opts: title, unit, digits, height, zero (include 0), min/max (fixed range),
- * shade (row => bool: tint that bucket's background, e.g. a grid outage),
+ * shade (row => bool, null when not known: tint the background while it holds, e.g. a grid outage),
  * series: [{key, label, color (CSS variable name), band (min/max band from <key>_min/_max), sign, fmt}].
  * A `sign` series is drawn green above zero and orange below (charging / discharging); sign: 'out' swaps the
  * two (battery power is positive while discharging). fmt(v) words a value for the legend and tooltip.
@@ -783,9 +800,8 @@ class TimeChart extends CanvasPlot {
     this.drawTimeAxis(c, P);
     if (o.shade && this.rows.length) {
       c.fillStyle = alpha(P['warn-fill'], 0.13);
-      for (const r of this.rows) {
-        if (!o.shade(r)) continue;
-        const x0 = Math.max(this.pad.l, this.x(r.t)), x1 = Math.min(w - this.pad.r, this.x(r.t + this.bucket));
+      for (const [from, to] of this.spans(o.shade)) {
+        const x0 = Math.max(this.pad.l, this.x(from)), x1 = Math.min(w - this.pad.r, this.x(to));
         if (x1 > x0) c.fillRect(x0, top, Math.max(1, x1 - x0), bottom - top);
       }
     }
@@ -1476,7 +1492,7 @@ function powerFlow(host) {
 const RANGES = [['1h', '1 h', 1], ['6h', '6 h', 6], ['24h', '24 h', 24], ['7d', '7 d', 168], ['30d', '30 d', 720], ['90d', '90 d', 2160],
   ['1y', '1 y', 8760], ['custom', 'Custom']];
 const HISTORY_FIELDS = 'grid_power,load_power,battery_power,pv_total_power,battery_soc,battery_voltage,grid_voltage,inverter_temperature,ambient_temperature,bms_temperature';
-const outage = (r) => isNum(r.grid_voltage_min) && r.grid_voltage_min < GRID_LOST_V;
+const outage = (r) => (isNum(r.grid_voltage_min) ? r.grid_voltage_min < GRID_LOST_V : null);
 function chartSpecs(pv) {
   return [
     {title: 'Power', unit: 'W', digits: 0, zero: true, height: 210, shade: outage, series: [
