@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2
+
+- **The battery's time to empty or full is right again with the BMS protocol on Pylon.** The inverter then has no
+  capacity from the BMS and answers 0xFFF6 for the remaining and the full one, which was taken as 655.26 Ah: a 102 Ah
+  battery at 70 % and 14.5 A read `empty in 31 h 38 min` instead of about 5 h. Those answers now count as no value
+  (the two sensors and exports leave them out), and the estimate uses the last capacity the inverter did report,
+  however old; until now it looked back 30 days. `/api/v1/devices/{id}/config` returns it as `bms_full_capacity`.
+  Readings already stored keep the wrong number, and the estimate skips it.
+- The edge is unchanged.
+
 ## 0.7.1
 
 - **History charts: a grid outage is one shaded band again**, from the first reading without grid to the first with it,

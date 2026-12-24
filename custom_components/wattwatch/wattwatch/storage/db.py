@@ -20,6 +20,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from ..protocol import registers
 from .schema import HISTORY_FIELDS, MEASUREMENTS, MIGRATIONS, ROLLUP_FIELDS, SAMPLE_COLUMNS
 
 log = logging.getLogger(__name__)
@@ -247,6 +248,15 @@ class Database:
         rows = await asyncio.to_thread(
             self._run, "SELECT * FROM samples WHERE device_id=? ORDER BY ts DESC LIMIT 1", (device_id,))
         return row_reading(rows[0]) if rows else None
+
+    async def last_full_capacity(self, device_id: str) -> float | None:
+        """The BMS's full capacity (Ah) when the inverter last reported one, however long ago: it stops when the BMS
+        protocol is changed to one without it. Rows from before 0.7.2 can hold the inverter's marker (655 Ah)."""
+        rows = await asyncio.to_thread(
+            self._run, "SELECT bms_full_capacity AS ah FROM samples WHERE device_id=? AND bms_full_capacity > 0 "
+                       "AND bms_full_capacity < ? ORDER BY ts DESC LIMIT 1",
+            (device_id, registers.NO_CAPACITY * registers.BY_KEY["bms_full_capacity"].scale))
+        return rows[0]["ah"] if rows else None
 
     async def samples(self, device_id: str, start: float = 0, end: float | None = None,
                       limit: int = 10000) -> list[dict[str, Any]]:

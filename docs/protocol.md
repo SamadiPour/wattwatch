@@ -58,7 +58,7 @@ its Bluetooth link and the vendor app show:
 | Span | Values |
 |---|---|
 | `0x0150+0x08` | DC bus voltage (0x0154, 0.1 V): about 435 V on grid, 455 V on battery; fault 3 "Bus undervoltage" is it falling too low |
-| `0x0190+0x13` | The BMS block: link state (0x0191), remaining and full capacity (0x0198-0x0199, 10 mAh), the charge voltage the BMS asks for (0x019A), its current limits (0x019B-0x019C), alarm and fault words (0x01A1-0x01A2). 0x0193-0x0194 repeat 0x0088-0x0089. Read every poll: a BMS stops the output by dropping its discharge limit to 0, and the drop can be short |
+| `0x0190+0x13` | The BMS block: link state (0x0191), remaining and full capacity (0x0198-0x0199, 10 mAh; 0xFFF6 in both means none reported, as with the BMS protocol on Pylon), the charge voltage the BMS asks for (0x019A), its current limits (0x019B-0x019C), alarm and fault words (0x01A1-0x01A2). 0x0193-0x0194 repeat 0x0088-0x0089. Read every poll: a BMS stops the output by dropping its discharge limit to 0, and the drop can be short |
 | `0x4100+0x44`, `0x4144+0x09` | Every setting the vendor app shows, named (output, battery, equalization, BMS, SOC, switches, feed-in, maximum discharge current); 0xFFF1 and 0xFFF2 mean "off" and "unlimited" |
 
 The cloud's "output" values (voltage, current, active and apparent power, percentage) are the load registers

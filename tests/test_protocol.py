@@ -98,6 +98,14 @@ def test_bus_voltage_bms_block_and_status_words():
     assert (r["bms_comm_status"], r["bms_alarm_code"], r["bms_alarm2_code"], r["fan_status"]) == (0x2072, 16, 4, 3)
 
 
+def test_no_capacity_marker_is_not_a_capacity():
+    # A MARSRIVA with the BMS protocol on Pylon answers 0xFFF6 for both: no 655 Ah battery.
+    r = registers.decode({0x0198: 0xFFF6, 0x0199: 0xFFF6, 0x019A: 568})
+    assert "bms_remaining_capacity" not in r and "bms_full_capacity" not in r
+    assert r["bms_charge_voltage_limit"] == 56.8
+    assert registers.decode({0x0081: 0xFFF6})["battery_current"] == -1.0  # an ordinary value elsewhere
+
+
 def test_bus_and_bms_block_are_read_every_few_minutes():
     fast = [span for span, _ in registers.FAST]
     medium = [span for span, _ in registers.MEDIUM]

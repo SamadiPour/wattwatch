@@ -1401,8 +1401,8 @@ const FLOW_ICON = {
 const FLOW_POS = {pv: [210, 42], grid: [62, 150], inv: [210, 150], load: [358, 150], batt: [210, 290]};
 const FLOW_LINES = {pv: 'M210 70V122', grid: 'M90 150H182', load: 'M238 150H330', batt: 'M210 178V262'};
 
-/** Last known slow values per device: the inverter's stored settings (from /config) and its BMS full capacity
- * (from history). A reading carries them only when they were read in it, and with polling off they never are.
+/** Last known slow values per device: the inverter's stored settings and its BMS full capacity (both from
+ * /config). A reading carries them only when they were read in it, and with polling off they never are.
  * The power flow falls back to these for CV, float and the time estimate. */
 const SETPOINTS = new Map();
 
@@ -1573,10 +1573,8 @@ function overviewView(main) {
 
   const updateFlow = powerFlow(flowHost);
   const remember = (vals) => { SETPOINTS.set(d.id, {...(SETPOINTS.get(d.id) || {}), ...vals}); render(); };
-  api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => { if (c?.latest?.data) remember(c.latest.data); }).catch(() => {});
-  api(`/devices/${id}/history?fields=bms_full_capacity&hours=720&points=30`, {quiet: true}).then((hist) => {
-    const last = (hist?.rows || []).filter((row) => isNum(row.bms_full_capacity)).pop();
-    if (last) remember({bms_full_capacity: last.bms_full_capacity});
+  api(`/devices/${id}/config?limit=1`, {quiet: true}).then((c) => {
+    remember({...(c?.latest?.data || {}), bms_full_capacity: c?.bms_full_capacity});
   }).catch(() => {});
   let reading = S.readings[d.id] || null, today = null, gridLostAt = null, ageEl = null, timer = 0, dayTimer = 0;
   let charts = [], chartsPV = null, lastData = null, lastRange = null;

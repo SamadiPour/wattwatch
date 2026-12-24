@@ -74,7 +74,7 @@ REGISTERS: tuple[Reg, ...] = (
     Reg("bms_soh", "BMS state of health", 0x0197, 1, False, "%", None),
     Reg("bms_charge_current_limit", "BMS charge current limit", 0x019B, 0.1, False, "A", "current"),
     Reg("bms_discharge_current_limit", "BMS discharge current limit", 0x019C, 0.1, False, "A", "current"),
-    # The BMS's remaining and full capacity (10 mAh steps).
+    # The BMS's remaining and full capacity (10 mAh steps); see NO_CAPACITY.
     Reg("bms_remaining_capacity", "BMS remaining capacity", 0x0198, 0.01, False, "Ah", None),
     Reg("bms_full_capacity", "BMS full charge capacity", 0x0199, 0.01, False, "Ah", None),
     # The charge voltage the BMS asks for (the map's "CV point"); the inverter follows it with BMS protocols.
@@ -344,6 +344,10 @@ def _ranges() -> tuple[tuple[int, int], ...]:
 ALLOWED_READ_RANGES = _ranges()
 
 _SENTINELS = (0x7FFF, 0xFFFF)  # value of a 16-bit register the inverter has no data for
+# The BMS's capacities are markers from here up, not Ah: with the BMS protocol on Pylon, which does not carry them,
+# a MARSRIVA answers 0xFFF6 for both (seen 2026-12-22), which would read as a 655 Ah battery.
+NO_CAPACITY = 0xFFF0
+_CAPACITY_KEYS = ("bms_remaining_capacity", "bms_full_capacity")
 
 
 def decode_reg(reg: Reg, words: dict[int, int]) -> float | int | None:
@@ -358,7 +362,7 @@ def decode_reg(reg: Reg, words: dict[int, int]) -> float | int | None:
         if reg.signed and raw >= 0x80000000:
             raw -= 0x100000000
     else:
-        if hi in _SENTINELS:
+        if hi in _SENTINELS or (hi >= NO_CAPACITY and reg.key in _CAPACITY_KEYS):
             return None
         raw = hi
         if reg.signed and raw >= 0x8000:

@@ -46,6 +46,16 @@ async def test_reading_round_trip_and_columns(db):
     assert "float_charge_voltage" not in cols  # settings live in config_history
 
 
+async def test_last_full_capacity_skips_the_marker_and_has_no_age_limit(db):
+    assert await db.last_full_capacity("inverter") is None
+    now = time.time()
+    db.add_sample("inverter", reading(now - 400 * 86400, bms_full_capacity=102.0))
+    db.add_sample("inverter", reading(now - 600, bms_full_capacity=655.26))  # stored by a version before 0.7.2
+    db.add_sample("inverter", reading(now))
+    await db.flush()
+    assert await db.last_full_capacity("inverter") == 102.0
+
+
 async def test_new_register_gets_its_column_on_open(tmp_path):
     path = tmp_path / "old.db"
     d = Database(path)

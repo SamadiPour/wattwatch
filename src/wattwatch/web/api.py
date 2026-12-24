@@ -132,7 +132,8 @@ def register(r: Router, app: App) -> None:
     async def config(req: Request) -> Response:
         d = device_id(req)
         rows = await db().config(d, "settings", max(1, min(req.arg("limit", 50, int), 1000)))
-        return json_response({"latest": rows[0] if rows else None, "history": rows})
+        return json_response({"latest": rows[0] if rows else None, "history": rows,
+                              "bms_full_capacity": await db().last_full_capacity(d)})
 
     async def cloud_get(req: Request) -> Response:
         d = device_id(req)

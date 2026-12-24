@@ -60,7 +60,7 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 | GET | `/api/v1/devices/{id}/daily` | Per local day: energy, battery in and out, time without grid, extremes (`days` ≤ 3660); see [storage.md](storage.md#energy) |
 | GET | `/api/v1/devices/{id}/events`, `/api/v1/events` | Events: `limit`, `severity` (minimum), `kinds=a,b`, `from`, `to`, `device` (`wattwatch` for its own) |
 | GET | `/api/v1/events/kinds` | Event kinds and counts |
-| GET | `/api/v1/devices/{id}/config` | The inverter's settings: latest and history (one entry per change) |
+| GET | `/api/v1/devices/{id}/config` | The inverter's settings: latest and history (one entry per change), and `bms_full_capacity`, the last full capacity (Ah) the inverter reported for the battery, however old |
 | GET | `/api/v1/devices/{id}/cloud` | Cloud relay: mode, config mode, state, error, host, counters |
 | GET | `/api/v1/devices/{id}/raw` | Every register word seen (address, value, source, age, the reading key it feeds) and the stored raw messages between the stick, wattwatch and the cloud (`frames`, `kinds`, `direction`, `from`, `to`) |
 | POST ✎ | `/api/v1/devices/{id}/read` | `{"what": "live" \| "counters" \| "settings" \| "all"}`: read now (reads only); 409 while the stick is not connected |
