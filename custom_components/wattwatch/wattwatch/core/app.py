@@ -13,6 +13,7 @@ from .. import __version__
 from ..config import Config, split_listen
 from ..protocol import stick
 from ..transports.link import CloudMode, StickLink
+from ..transports.relay import RelayReceiver
 from ..transports.server import CloudSettings, ServerSettings, StickServer
 from .alerts import AlertEngine
 from .bus import Bus
@@ -52,6 +53,7 @@ class App:
             self.db = Database(cfg.db_path)
         self.sinks: dict[str, Any] = {}  # name -> sink (mqtt, influxdb)
         self.web: Any = None
+        self.relay = RelayReceiver(self, cfg.relay) if cfg.relay.enabled else None
         self._tasks: list[asyncio.Task] = []
         self._stopping = False
         self._last_stored: dict[str, float] = {}
@@ -67,7 +69,16 @@ class App:
         dev = self.cfg.device_for(stick_id)
         if dev is None:
             return None
-        device_id = dev.name or stick_id
+        return self._add_device(dev.name or stick_id, stick_id)
+
+    def relay_runner(self) -> DeviceRunner:
+        """The inverter a Bluetooth relay reads: the stick's, or one of its own if no stick ever connected."""
+        device_id = self.cfg.relay_device
+        if device_id not in self.runners:
+            self._add_device(device_id, (self.stored.get(device_id) or {}).get("stick_id") or "")
+        return self.runners[device_id]
+
+    def _add_device(self, device_id: str, stick_id: str) -> StickLink:
         saved = self.state.stick(stick_id)
         mode = saved.get("cloud_mode") or self.cfg.cloud.mode
         if mode != self.cfg.cloud.mode:
@@ -85,11 +96,16 @@ class App:
         link.on_event = lambda kind, msg, data: self.bus.publish(
             "event", (device_id, kind, msg, {"severity": default_severity(kind, msg), **data}))
         runner = DeviceRunner(self, link, device_id, self.cfg.poll)
-        self.links[stick_id] = link
+        before = self.runners.get(device_id)
+        if before and not before.link.stick_id:  # known from a relay only until now
+            runner.take_over(before)
+            self._spawn(before.stop())
+        if stick_id:
+            self.links[stick_id] = link
         self.runners[device_id] = runner
         runner.start()
-        log.info("device %s = stick %s", device_id, stick_id)
-        if self.db and not link.saved_register:
+        log.info("device %s = stick %s", device_id, stick_id or "none (Bluetooth relay only)")
+        if self.db and stick_id and not link.saved_register:
             self._spawn(self._register_from_raw(link, device_id, stick_id))
         if self.db:
             self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
@@ -126,6 +142,7 @@ class App:
 
     def status(self, runner: DeviceRunner) -> dict[str, Any]:
         link = runner.link
+        relay_st = self._relay_status(runner.id)
         relay = self.server.relay_state(link.stick_id)
         cloud = ({"state": "off"} if link.cloud_mode == CloudMode.OFF
                  else relay or {"state": "waiting for the stick", "error": None})
@@ -133,7 +150,9 @@ class App:
         age = runner.reading_age
         return {
             "device": runner.id, "version": __version__,
-            "stick_connected": link.attached, "stick_online": link.online,
+            "connected": link.attached or bool(relay_st and relay_st["online"]),
+            "stick_connected": link.attached, "stick_online": link.online, "stick_known": bool(link.stick_id),
+            "relay": relay_st,
             "inverter_sn": link.inverter_sn, "cloud_mode": str(link.cloud_mode),
             "cloud": {k: cloud.get(k) for k in ("state", "error", "host")},
             "reading_age": None if age is None else round(age, 1),
@@ -145,10 +164,16 @@ class App:
             **{k: v for k, v in link.stats.items()},
         }
 
+    def _relay_status(self, device_id: str) -> dict[str, Any] | None:
+        """The Bluetooth relay's state, for the inverter it reads (None: no relay set up for this one)."""
+        return self.relay.describe() if self.relay and device_id == self.cfg.relay_device else None
+
     def _offline_status(self, device_id: str) -> dict[str, Any]:
         row = self.stored.get(device_id, {})
         saved = self.state.stick(row.get("stick_id") or "")
-        return {"device": device_id, "version": __version__, "stick_connected": False, "stick_online": False,
+        return {"device": device_id, "version": __version__, "connected": False, "stick_connected": False,
+                "stick_online": False, "stick_known": bool(row.get("stick_id")),
+                "relay": self._relay_status(device_id),
                 "inverter_sn": row.get("inverter_sn"), "cloud_mode": saved.get("cloud_mode") or self.cfg.cloud.mode,
                 "cloud": {"state": "waiting for the stick", "error": None, "host": None}, "reading_age": None,
                 "last_source": None, "polls_ok": 0, "polls_failed": 0, "stick_signal": None,
@@ -164,7 +189,7 @@ class App:
             "id": device_id, "name": device_id, "status": status,
             "reading": runner.reading if runner else None,
             "stick_id": runner.link.stick_id if runner else row.get("stick_id"),
-            "connected": bool(runner and runner.link.attached),
+            "connected": status["connected"],
             "last_ok": runner.last_reading if runner else None,
             "poll": {"interval": self.cfg.poll.interval, "medium_every": self.cfg.poll.medium_every,
                      "slow_every": self.cfg.poll.slow_every},
@@ -181,6 +206,8 @@ class App:
                        "allow_from": list(self.cfg.server.allow_from),
                        "sticks": sorted(sid for sid, link in self.links.items() if link.attached)},
             "cloud": {"mode": self.cfg.cloud.mode, "host": self.cfg.cloud.host},
+            "relay": {"enabled": bool(self.relay), "device": self.cfg.relay_device if self.relay else None,
+                      "interval": self.cfg.relay.interval, "settings_every": self.cfg.relay.settings_every},
             "poll": {"interval": self.cfg.poll.interval, "medium_every": self.cfg.poll.medium_every,
                      "slow_every": self.cfg.poll.slow_every},
             "storage": {"enabled": bool(self.db), "file": os.path.basename(self.cfg.db_path) if self.db else None,
@@ -190,7 +217,8 @@ class App:
             "rules": self.alerts.describe(),
             "alerts": {"telegram": bool(a.telegram_token and a.telegram_chat), "webhook": bool(a.webhook),
                        "ntfy": bool(a.ntfy), "on": list(a.on), "stick_offline_minutes": a.stick_offline_minutes,
-                       "cloud_down_minutes": a.cloud_down_minutes, "stale_minutes": a.stale_minutes},
+                       "cloud_down_minutes": a.cloud_down_minutes, "stale_minutes": a.stale_minutes,
+                       "relay_offline_minutes": a.relay_offline_minutes},
             "web": {"auth": self.cfg.web.auth, "token_set": bool(self.cfg.web.token)},
         }
 

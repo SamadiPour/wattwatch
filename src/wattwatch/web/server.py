@@ -1,7 +1,8 @@
 """HTTP server: REST API, live stream (Server-Sent Events), exports, Prometheus metrics and the dashboard.
 Standard library only (asyncio); HTTP/1.1, one request per connection.
 
-Nothing here can change the inverter: the only change the API offers is wattwatch's own cloud relay mode.
+Nothing here can change the inverter: the only change the API offers is wattwatch's own cloud relay mode, and
+the only data it takes in are a Bluetooth relay's readings (transports/relay.py).
 Adapted from packwatch's web server (SamadiPour/packwatch, MIT).
 """
 
@@ -92,18 +93,19 @@ Handler = Callable[[Request], Awaitable[Response]]
 
 class Router:
     def __init__(self) -> None:
-        self.routes: list[tuple[str, re.Pattern[str], Handler, bool]] = []
+        self.routes: list[tuple[str, re.Pattern[str], Handler, str]] = []
 
-    def add(self, method: str, pattern: str, handler: Handler, change: bool = False) -> None:
+    def add(self, method: str, pattern: str, handler: Handler, access: str = "read") -> None:
+        """access: read | change (both by web.auth and web.token) | relay (the relay's token, always)."""
         rx = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
-        self.routes.append((method, rx, handler, change))
+        self.routes.append((method, rx, handler, access))
 
-    def match(self, method: str, path: str) -> tuple[Handler, dict[str, str], bool]:
+    def match(self, method: str, path: str) -> tuple[Handler, dict[str, str], str]:
         allowed = False
-        for m, rx, h, change in self.routes:
+        for m, rx, h, access in self.routes:
             if (mt := rx.match(path)) is not None:
                 if m == method or (m == "GET" and method == "HEAD"):
-                    return h, {k: unquote(v) for k, v in mt.groupdict().items()}, change
+                    return h, {k: unquote(v) for k, v in mt.groupdict().items()}, access
                 allowed = True
         raise HttpError(405 if allowed else 404, "method not allowed" if allowed else "not found")
 
@@ -194,8 +196,13 @@ class WebServer:
         if req.method == "OPTIONS":
             return Response(204, headers=self._cors())
         if req.path.startswith("/api/") or req.path in ("/metrics", "/healthz"):
-            handler, params, change = self.router.match(req.method, req.path)
-            if not self.authorized(req, change):
+            handler, params, access = self.router.match(req.method, req.path)
+            if access == "relay":
+                if self.app.relay is None:
+                    raise HttpError(404, "no relay set up ([relay] enabled = false)")
+                if not self.app.relay.authorized(req.token):
+                    raise HttpError(401, "relay token required")
+            elif not self.authorized(req, access == "change"):
                 raise HttpError(401, "token required" if self.app.cfg.web.token else
                                 "set web.token to allow changes")
             req.params = params

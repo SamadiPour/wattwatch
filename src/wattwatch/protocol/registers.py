@@ -23,10 +23,11 @@ class Reg:
     state_class: str | None = "measurement"
     words: int = 1  # 1 = 16-bit, 2 = 32-bit (high word first)
     diagnostic: bool = False
+    relay: bool = False  # read by a Bluetooth relay only (RELAY_PLAN), not through the stick
 
 
-def _energy(key: str, name: str, addr: int) -> Reg:
-    return Reg(key, name, addr, 0.01, False, "kWh", "energy", "total_increasing", 2)
+def _energy(key: str, name: str, addr: int, relay: bool = False) -> Reg:
+    return Reg(key, name, addr, 0.01, False, "kWh", "energy", "total_increasing", 2, relay=relay)
 
 
 def _setting(key: str, name: str, addr: int, scale: float, unit: str, device_class: str | None = "voltage") -> Reg:
@@ -92,6 +93,22 @@ REGISTERS: tuple[Reg, ...] = (
     # The DC bus between the battery converter and the inverter stage (about 440 V on grid, 455 V on battery):
     # fault 3 "Bus undervoltage" is this value falling below its limit.
     Reg("bus_voltage", "DC bus voltage", 0x0154, 0.1, True, "V", "voltage"),
+    # What the charger aims for right now, after the BMS's wishes; the settings block has what was set by hand.
+    Reg("charge_voltage_target", "Charge voltage target", 0x0177, 0.1, False, "V", "voltage", relay=True),
+    Reg("float_voltage_target", "Float voltage target", 0x0178, 0.1, False, "V", "voltage", relay=True),
+    Reg("charge_current_target", "Charge current target", 0x0179, 0.1, False, "A", "current", relay=True),
+    Reg("float_current_target", "Float current target", 0x017A, 0.1, False, "A", "current", relay=True),
+    # The inverter stage itself (0x02AA-0x02B9), which feeds the house while the grid is away. Its energy is what it
+    # delivered from battery and PV: on a MARSRIVA 0.68 kWh after a day with one power cut, in which the output
+    # counter rose by 0.73 kWh with a few minutes of grid at each end (2026-12-26).
+    Reg("inverter_voltage", "Inverter stage voltage", 0x02AA, 0.1, False, "V", "voltage", relay=True),
+    Reg("inverter_frequency", "Inverter stage frequency", 0x02AB, 0.01, False, "Hz", "frequency", relay=True),
+    Reg("inverter_current", "Inverter stage current", 0x02AC, 0.01, False, "A", "current", relay=True),
+    Reg("inverter_dc_offset", "Inverter stage DC component", 0x02AD, 1, True, "mV", "voltage", diagnostic=True,
+        relay=True),
+    _energy("inverter_energy_today", "Energy from the inverter stage today", 0x02B4, True),
+    _energy("inverter_energy_month", "Energy from the inverter stage this month", 0x02B6, True),
+    _energy("inverter_energy_total", "Energy from the inverter stage, total", 0x02B8, True),
     # --- PV -----------------------------------------------------------------
     Reg("pv1_voltage", "PV1 voltage", 0x0096, 0.1, False, "V", "voltage"),
     Reg("pv1_current", "PV1 current", 0x0097, 0.01, False, "A", "current"),
@@ -330,6 +347,19 @@ SLOW: tuple[tuple[Span, tuple[Span, ...]], ...] = (
 )
 TIERS = {"fast": FAST, "medium": MEDIUM, "slow": SLOW}
 
+# What a Bluetooth relay reads (transports/relay.py): `live` spans with every reading, `settings` and `identity`
+# less often. Bluetooth takes the merged spans that upset the stick's passthrough: a Bluetooth logger read
+# 0x0042+92, 0x0150+8 and 0x0190+19 every 2-7 s for a week on a MARSRIVA without trouble (2026-12). The relay reads
+# everything every 30 s, about 20 reads a minute, a fraction of the stick's own 170. Every span here was answered by
+# a MARSRIVA MR-SPF6.5K over Bluetooth (2026-12-26).
+RELAY_PLAN: dict[str, tuple[Span, ...]] = {
+    "live": ((0x0042, 0x5C), (0x0190, 0x13), (0x0150, 0x34), (0x01B7, 0x10), (0x0218, 0x11), (0x0260, 0x0F),
+             (0x0270, 0x0D), (0x02AA, 0x10), (0x0320, 0x02), (0x0330, 0x06)),
+    "settings": ((0x4100, 0x44), (0x4144, 0x09)),
+    # In two: a MARSRIVA answers 0x0000+0x1C, which crosses unmapped addresses, with exception 04.
+    "identity": ((0x0000, 0x0A), (0x0010, 0x0C)),
+}
+
 
 def _ranges() -> tuple[tuple[int, int], ...]:
     """Half-open address ranges our own reads may touch: exactly the spans and blocks above."""
@@ -338,6 +368,7 @@ def _ranges() -> tuple[tuple[int, int], ...]:
         for span, members in plan:
             out.add((span[0], span[0] + span[1]))
             out.update((s, s + c) for s, c in members)
+    out.update((s, s + c) for spans in RELAY_PLAN.values() for s, c in spans)
     return tuple(sorted(out))
 
 

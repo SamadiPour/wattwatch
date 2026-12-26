@@ -184,7 +184,7 @@ class MqttSink:
         age = status.get("reading_age")
         fresh = age is not None and age <= max(3 * self.app.cfg.poll.interval, 900)
         await self._pub(f"{self.base}/{d}/availability",
-                        "online" if status.get("stick_connected") and fresh else "offline")
+                        "online" if status.get("connected") and fresh else "offline")
 
     async def _on_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:
         device, kind, message, data = item
@@ -207,6 +207,8 @@ class MqttSink:
                          **{k: v for k, v in extra.items() if v is not None}}
 
         for reg in registers.REGISTERS:
+            if reg.relay and self.app.relay is None:
+                continue
             add(reg.key, "sensor", reg.name, state_t, f"{{{{ value_json.{reg.key} }}}}", live,
                 unit_of_measurement=reg.unit, device_class=reg.device_class, state_class=reg.state_class,
                 entity_category="diagnostic" if reg.diagnostic else None)

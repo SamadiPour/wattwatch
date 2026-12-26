@@ -102,6 +102,7 @@ MIGRATIONS: list[str] = [
         device_id TEXT NOT NULL,
         ts REAL NOT NULL,
         direction TEXT NOT NULL,  -- stick (from the stick) | cloud (from the cloud) | local (wattwatch to the stick)
+                                  -- | relay (a Bluetooth relay's posts, with raw_own)
         kind TEXT,                -- upload, replay, answer, own, stick:<funcKey>, reply:<funcKey>, <cloud method>
         topic TEXT,               -- the topic after the stick's prefix
         data BLOB NOT NULL

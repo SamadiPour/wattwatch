@@ -15,6 +15,7 @@ from ..sinks import prometheus
 from ..storage import export as ex
 from ..storage.schema import HISTORY_FIELDS
 from ..transports.link import CloudMode
+from ..transports.relay import RelayError
 from .server import HttpError, Request, Response, Router, json_response
 
 if TYPE_CHECKING:
@@ -44,7 +45,7 @@ def _decimals(scale: float) -> int:
 def register_info() -> dict[str, Any]:
     """Names and units of every reading key, so clients need no copy of the register map."""
     regs = {r.key: {"name": r.name, "address": r.address, "unit": r.unit, "kind": r.device_class,
-                    "decimals": _decimals(r.scale),
+                    "decimals": _decimals(r.scale), "relay": r.relay,
                     "group": "setting" if r.state_class is None
                     else "energy" if r.state_class == "total_increasing" else "measurement"}
             for r in registers.REGISTERS}
@@ -69,7 +70,7 @@ def register(r: Router, app: App) -> None:
     async def healthz(req: Request) -> Response:
         devices = [app.status(x) for x in app.runners.values()]
         limit = max(3 * app.cfg.poll.interval, 900)
-        ok = bool(devices) and all(d["stick_connected"] and d["reading_age"] is not None
+        ok = bool(devices) and all(d["connected"] and d["reading_age"] is not None
                                    and d["reading_age"] <= limit for d in devices)
         return json_response({"ok": ok, "devices": devices}, 200 if ok else 503)
 
@@ -195,6 +196,19 @@ def register(r: Router, app: App) -> None:
             raise HttpError(503, "the inverter did not answer")
         return json_response({"device": d, "reading": runner.reading})
 
+    async def relay_post(req: Request) -> Response:
+        """A Bluetooth relay's readings (docs/relay.md). Answered once they are stored."""
+        try:
+            return json_response(await app.relay.post(req.json()))
+        except RelayError as e:
+            raise HttpError(400, str(e)) from e
+
+    async def relay_firmware(req: Request) -> Response:
+        image = await asyncio.to_thread(app.relay.firmware_image)
+        if image is None:
+            raise HttpError(404, "no firmware to offer (relay.firmware)")
+        return Response(200, image, "application/octet-stream")
+
     async def sink_put(req: Request) -> Response:
         enabled = req.json().get("enabled")
         if not isinstance(enabled, bool):
@@ -299,6 +313,8 @@ def register(r: Router, app: App) -> None:
     r.add("GET", "/api/v1/devices/{id}/config", config)
     r.add("GET", "/api/v1/devices/{id}/cloud", cloud_get)
     r.add("GET", "/api/v1/devices/{id}/raw", raw)
-    r.add("PUT", "/api/v1/devices/{id}/cloud", cloud_put, change=True)
-    r.add("POST", "/api/v1/devices/{id}/read", read_now, change=True)
-    r.add("PUT", "/api/v1/sinks/{name}", sink_put, change=True)
+    r.add("PUT", "/api/v1/devices/{id}/cloud", cloud_put, "change")
+    r.add("POST", "/api/v1/devices/{id}/read", read_now, "change")
+    r.add("PUT", "/api/v1/sinks/{name}", sink_put, "change")
+    r.add("POST", "/api/v1/relay", relay_post, "relay")
+    r.add("GET", "/api/v1/relay/firmware", relay_firmware, "relay")

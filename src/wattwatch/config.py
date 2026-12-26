@@ -61,6 +61,17 @@ class Poll:
 
 
 @dataclass(slots=True)
+class Relay:
+    """A Bluetooth relay (ESP32) that posts the inverter's registers to the web server (docs/relay.md)."""
+    enabled: bool = False
+    token: str = ""  # the relay's own token, not web.token: it can only post readings
+    device: str = ""  # the [[devices]] name its readings belong to; empty = the first name there, or "inverter"
+    interval: float = 30.0  # seconds between readings of every live value
+    settings_every: float = 300.0  # the inverter's settings
+    firmware: str = ""  # a wattwatch-relay.bin to offer to relays that run another version
+
+
+@dataclass(slots=True)
 class Device:
     stick_id: str = "*"
     name: str = ""
@@ -139,8 +150,9 @@ class Alerts:
     stick_offline_minutes: float = 15.0
     cloud_down_minutes: float = 30.0
     stale_minutes: float = 15.0
+    relay_offline_minutes: float = 15.0
     on: list[str] = field(default_factory=lambda: ["stick", "cloud", "guard", "cloud_dropped", "fault",
-                                                   "alarm", "stale", "rules"])
+                                                   "alarm", "stale", "rules", "relay"])
     builtin_rules: bool = True  # the built-in rules (core/alerts.py BUILTIN): low battery, overload, heat
     rules: list[Rule] = field(default_factory=list)
 
@@ -152,6 +164,7 @@ class Config:
     server: Server = field(default_factory=Server)
     cloud: Cloud = field(default_factory=Cloud)
     poll: Poll = field(default_factory=Poll)
+    relay: Relay = field(default_factory=Relay)
     devices: list[Device] = field(default_factory=list)
     storage: Storage = field(default_factory=Storage)
     mqtt: Mqtt = field(default_factory=Mqtt)
@@ -163,6 +176,11 @@ class Config:
     def db_path(self) -> str:
         p = Path(self.storage.path)
         return str(p if p.is_absolute() else Path(self.data_dir) / p)
+
+    @property
+    def relay_device(self) -> str:
+        """The device id the relay's readings belong to."""
+        return self.relay.device or next((d.name for d in self.devices if d.name), "inverter")
 
     def device_for(self, stick_id: str) -> Device | None:
         """The [[devices]] entry for a stick; None if devices are listed and none matches."""
@@ -188,7 +206,7 @@ def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
 def from_dict(raw: dict[str, Any]) -> Config:
     raw = expand(raw)
     sections = {"server": Server, "cloud": Cloud, "poll": Poll, "storage": Storage, "mqtt": Mqtt, "web": Web,
-                "influxdb": Influx}
+                "influxdb": Influx, "relay": Relay}
     kw: dict[str, Any] = {}
     for key, value in raw.items():
         if key == "alerts":
@@ -209,6 +227,13 @@ def from_dict(raw: dict[str, Any]) -> Config:
     CloudMode(cfg.cloud.mode)  # validates
     if cfg.web.auth not in ("changes", "all", "none"):
         raise ValueError("web.auth must be changes, all or none")
+    if cfg.relay.enabled:
+        if not cfg.relay.token:
+            raise ValueError("[relay] needs a token (the same one the relay is set up with)")
+        if not cfg.web.enabled:
+            raise ValueError("[relay] needs [web] enabled: the relay posts its readings to the web server")
+        if cfg.relay.interval < 15:  # the relay refuses more than one read a second
+            raise ValueError("relay.interval must be at least 15 seconds")
     return cfg
 
 

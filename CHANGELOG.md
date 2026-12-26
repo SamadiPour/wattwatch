@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Bluetooth relay** (`[relay]`, off by default): an ESP32 near the inverter reads it over Bluetooth and posts the raw
+  registers to wattwatch over Wi-Fi, every live value every 30 s and the settings every 5 minutes, without a single
+  request to the Wi-Fi stick. It keeps every reading in flash until wattwatch has it in the database, so nothing is
+  missing after a restart, an update or a network outage; late readings are stored at the time they were taken. The
+  stick and a relay can feed the same inverter, and a relay alone is enough. See [relay.md](docs/relay.md).
+- Values only a relay reads: the energy the inverter stage delivered on battery or PV (today, month, total), its voltage,
+  frequency, current and DC component, and what the charger aims for after the BMS's wishes.
+- The dashboard shows the relay's state (links, signals, readings waiting or lost) on the Inverter page; new `link`
+  events, a `relay` alert (`relay_offline_minutes`), `relay` in the status and `wattwatch_relay_*` metrics.
+- Status has `connected`: the stick or a relay is. `/healthz`, MQTT availability and the dashboard's Online go by it.
+- A reading's time is the time it was taken, no longer the time it was processed.
+- The edge is unchanged.
+
 ## 0.7.2
 
 - **The battery's time to empty or full is right again with the BMS protocol on Pylon.** The inverter then has no

@@ -10,6 +10,7 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
              core/device (DeviceRunner: read plan, decode) · storage (readings, settings, events, hourly rollups)
                                   ▲ words {address: value}, source
  transports  server (StickServer/StickSession: TLS MQTT server for sticks)
+             relay (RelayReceiver: readings a Bluetooth relay posts to the web server)
              link (StickLink: forwarding rules, execute ids, housekeeping, guard)
              cloud (CloudRelay: the stick's own login to the vendor broker)
              mqtt (MQTT 3.1.1 both sides, from packwatch) · dns
@@ -26,6 +27,8 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
 | Execute ids decide what reaches the cloud | The cloud sees exactly its usual traffic; wattwatch's reads stay local |
 | One lock for passthrough | The stick runs frames one at a time; wattwatch's and the cloud's requests take turns |
 | Local answers to startup requests | The stick sends nothing until registration, time sync and the firmware check are answered; local monitoring must not depend on the cloud |
+| A Bluetooth relay posts raw registers, over HTTP | The relay's firmware knows no register map: wattwatch hands it the read plan and decodes. HTTP through the existing web server needs no new port and passes a reverse proxy |
+| A relay's post is answered only once it is in the database | The relay deletes a reading from its flash on that answer, so no crash on either side loses one; a sequence number keeps a repeated post from being stored twice |
 | Standard library only | Runs anywhere Python 3.11+ runs; the Home Assistant integration carries a copy of the library |
 | SQLite, not CSV | One crash-safe file with indexed range queries, bucketed history for any zoom, hourly summaries that outlive reading retention; CSV, JSON and line protocol are exports ([storage.md](storage.md)) |
 | Energy from the inverter's counters | Daily figures match the vendor app; only the battery, which has no counter, is integrated from power |

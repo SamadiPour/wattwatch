@@ -47,6 +47,19 @@ def render(app: App) -> str:
                (st["cloud"] or {}).get("state") == "connected")
         metric("wattwatch_reading_age_seconds", "Seconds since the last reading", "gauge", dev, st["reading_age"])
         metric("wattwatch_stick_signal_dbm", "Wi-Fi signal the stick reports", "gauge", dev, st["stick_signal"])
+        if (relay := st["relay"]) is not None:
+            metric("wattwatch_relay_online", "1 while the Bluetooth relay reports", "gauge", dev, relay["online"])
+            metric("wattwatch_relay_inverter_linked", "1 while the relay is linked to the inverter's Bluetooth",
+                   "gauge", dev, relay["inverter"])
+            for key, what in (("ble_rssi", "Bluetooth signal of the inverter at the relay (dBm)"),
+                              ("wifi_rssi", "Wi-Fi signal at the relay (dBm)"),
+                              ("queued", "Readings waiting in the relay's flash")):
+                metric(f"wattwatch_relay_{key}", what, "gauge", dev, relay.get(key))
+            for key, what in (("readings", "Readings received from the relay"),
+                              ("late", "Readings the relay had to hold before it could deliver them"),
+                              ("lost", "Readings the relay dropped because its queue was full"),
+                              ("missed", "Register reads the inverter did not answer")):
+                metric(f"wattwatch_relay_{key}_total", what, "counter", dev, relay.get(key))
         for key in ("polls_ok", "polls_failed", "to_cloud", "from_cloud", "dropped", "kept_local", "local_replies"):
             metric(f"wattwatch_{key}_total", key.replace("_", " "), "counter", dev, st.get(key))
     return "\n".join(lines) + "\n"

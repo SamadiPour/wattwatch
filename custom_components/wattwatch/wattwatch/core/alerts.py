@@ -223,7 +223,7 @@ class AlertEngine:
 
     async def _on_status(self, item: tuple[str, dict[str, Any]]) -> None:
         device, st = item
-        if self._wanted("stick"):
+        if self._wanted("stick") and st.get("stick_known", True):
             await self._condition(device, "stick", not st.get("stick_connected"), self.cfg.stick_offline_minutes,
                                   "the inverter's Wi-Fi stick is not connected to wattwatch",
                                   "the inverter's Wi-Fi stick is connected again")
@@ -237,10 +237,14 @@ class AlertEngine:
             # A reading older than two minutes counts as missing; alert once that has lasted stale_minutes
             # (so a stick that just connected and has not answered yet is not a problem).
             age = st.get("reading_age")
-            bad = bool(st.get("stick_connected")) and (age is None or age > 120)
+            bad = bool(st.get("connected")) and (age is None or age > 120)
             await self._condition(device, "stale", bad, self.cfg.stale_minutes,
-                                  "no fresh reading from the inverter although its stick is connected",
+                                  "no fresh reading from the inverter although its stick or relay is connected",
                                   "readings are fresh again")
+        if self._wanted("relay") and (relay := st.get("relay")):
+            what = "has lost the inverter's Bluetooth" if relay.get("online") else "is not reporting"
+            await self._condition(device, "relay", not relay.get("inverter"), self.cfg.relay_offline_minutes,
+                                  f"the Bluetooth relay {what}", "the Bluetooth relay is reading the inverter again")
 
     async def _on_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:
         device, kind, message, data = item

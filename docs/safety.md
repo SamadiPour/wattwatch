@@ -10,6 +10,9 @@
     address ranges, and
   - answers to the stick's startup requests (registration, time sync, "no firmware update").
   Anything else raises `ReadOnlyViolation`, is not sent, and is reported (event, alert).
+- **A Bluetooth relay can only read.** Its firmware builds one kind of request, a 0x03 read, and refuses a plan of
+  more than one read a second. The plan wattwatch hands out passes the same guard as wattwatch's own reads. The
+  relay's token lets it post readings, nothing else ([relay.md](relay.md)).
 - **No controls.** The Home Assistant integration and MQTT discovery create sensors and binary sensors only.
   The one select (cloud relay mode) changes wattwatch, not the inverter.
 - **The vendor cloud, by mode.** `off`: nothing from the cloud reaches the stick. `readonly`: only read

@@ -10,7 +10,7 @@ main values at the moment of the event. Kinds:
   fault     faults appeared or cleared (data: active)
   alarm     alarms appeared or cleared (data: active)
   settings  the inverter's settings changed, e.g. from the vendor app (data: changes, old, new)
-  link      the stick connected or went away
+  link      the stick connected or went away; a Bluetooth relay came or went, or lost the inverter's Bluetooth
   cloud     the cloud relay came up or went down; also the relay's own notes (a dropped cloud message, ...)
   guard     the read-only guard blocked a message wattwatch was about to send (always critical)
   app       wattwatch started
@@ -82,6 +82,7 @@ class ChangeDetector:
         self._last: dict[str, dict[str, Any]] = {}       # device -> last reading's watched values
         self._grid_off: dict[str, float | None] = {}     # device -> since when the grid is gone (None: present)
         self._stick: dict[str, bool] = {}
+        self._relay: dict[str, tuple[bool, bool]] = {}   # device -> (relay online, inverter's Bluetooth linked)
         self._cloud: dict[str, bool | None] = {}
 
     def start(self) -> None:
@@ -157,6 +158,8 @@ class ChangeDetector:
 
     def on_status(self, item: tuple[str, dict[str, Any]]) -> None:
         device, st = item
+        if st.get("relay"):
+            self._relay_changed(device, st["relay"])
         connected = bool(st.get("stick_connected"))
         before = self._stick.get(device)
         self._stick[device] = connected
@@ -178,3 +181,21 @@ class ChangeDetector:
                                         f"{': ' + cloud['error'] if cloud.get('error') else ''})", "warning")
         elif was is False and up:
             self._emit(device, "cloud", "Cloud relay connected", "info")
+
+    def _relay_changed(self, device: str, relay: dict[str, Any]) -> None:
+        if relay.get("id") is None:  # has not posted since wattwatch started
+            return
+        new = bool(relay.get("online")), bool(relay.get("inverter"))
+        old = self._relay.get(device)
+        self._relay[device] = new
+        if old is None or old == new:
+            return
+        if old[0] != new[0]:
+            if new[0]:
+                self._emit(device, "link", "Bluetooth relay back", "info")
+            else:
+                self._emit(device, "link", "Bluetooth relay not reporting", "warning")
+        elif new[1]:
+            self._emit(device, "link", "Bluetooth relay linked to the inverter", "info")
+        else:
+            self._emit(device, "link", "Bluetooth relay lost the inverter", "warning")

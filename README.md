@@ -19,7 +19,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 
 | | |
 |---|---|
-| **Connection** | The inverter's own Wi-Fi stick, redirected to wattwatch with a DNS override; no extra hardware |
+| **Connection** | The inverter's own Wi-Fi stick, redirected to wattwatch with a DNS override; no extra hardware. Or a [Bluetooth relay](docs/relay.md): an ESP32 near the inverter that reads it directly |
 | **Readings** | Grid, load, output, battery and BMS, PV, energy counters, temperatures, state, charge stage, faults and alarms, settings (shown read-only) |
 | **Speed** | Every 30 s by default (the cloud gets one upload every 5 min) |
 | **Cloud relay** | `off` (local only, nothing reaches the vendor), `readonly` (the vendor app sees data; the cloud can only read), `mirror` (as without wattwatch); switchable at runtime |
@@ -30,6 +30,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Export** | CSV · JSON Lines · JSON · InfluxDB line protocol · Parquet · SQLite copy · import back |
 | **Cloud history** | `wattwatch import-cloud` fills the database with the vendor cloud's history from before wattwatch was set up |
 | **Integrations** | Home Assistant (custom integration, or MQTT discovery from the daemon), MQTT JSON, InfluxDB 1/2, Prometheus `/metrics`, REST API + Server-Sent Events; outputs switch on and off at runtime |
+| **No gaps** | A Bluetooth relay keeps its readings in flash while wattwatch or the network is down (17 hours at 30 s) and delivers them afterwards, at their own times |
 | **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands, and rules like `battery_soc < 30 and grid_voltage < 90` held for `5m` (built-in ones for low battery, overload and heat) → Telegram, ntfy, webhook |
 | **Updates** | `wattwatch edge` holds the stick's connection while wattwatch restarts, so an update never makes the stick reconnect (some stick firmware hangs on that) |
 | **Safety** | Read-only by construction: no write code anywhere, a guard on every frame wattwatch sends, tested |
@@ -87,6 +88,7 @@ Two ways, pick one:
 | | |
 |---|---|
 | [The Wi-Fi stick](docs/stick.md) | Redirecting it, cloud relay modes, troubleshooting |
+| [Bluetooth relay](docs/relay.md) | Reading the inverter with an ESP32 instead of, or next to, the stick |
 | [Configuration](docs/configuration.md) | Every setting |
 | [Home Assistant](docs/home-assistant.md) | Integration and MQTT discovery |
 | [MQTT and HTTP API](docs/api.md) | Topics, payloads, endpoints, metrics |
