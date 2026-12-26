@@ -224,9 +224,14 @@ class AlertEngine:
     async def _on_status(self, item: tuple[str, dict[str, Any]]) -> None:
         device, st = item
         if self._wanted("stick"):
+            down, up = ("the inverter's Wi-Fi stick is not connected to wattwatch",
+                        "the inverter's Wi-Fi stick is connected again")
+            if st.get("transport") == "ble":
+                down = "no Bluetooth connection to the inverter" + (f" ({st['link_error']})" if st.get("link_error")
+                                                                    else "")
+                up = "Bluetooth is connected to the inverter again"
             await self._condition(device, "stick", not st.get("stick_connected"), self.cfg.stick_offline_minutes,
-                                  "the inverter's Wi-Fi stick is not connected to wattwatch",
-                                  "the inverter's Wi-Fi stick is connected again")
+                                  down, up)
         if self._wanted("cloud"):
             cloud = st.get("cloud") or {}
             bad = st.get("cloud_mode") != "off" and cloud.get("state") != "connected"
@@ -239,7 +244,7 @@ class AlertEngine:
             age = st.get("reading_age")
             bad = bool(st.get("stick_connected")) and (age is None or age > 120)
             await self._condition(device, "stale", bad, self.cfg.stale_minutes,
-                                  "no fresh reading from the inverter although its stick is connected",
+                                  "no fresh reading from the inverter although it is connected",
                                   "readings are fresh again")
 
     async def _on_event(self, item: tuple[str, str, str, dict[str, Any]]) -> None:

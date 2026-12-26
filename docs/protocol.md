@@ -37,6 +37,26 @@ uploaded when they change. The stick also takes a collection response it did not
 wattwatch tells its own answers from the cloud's by the `executeId`: it generates its own (19 digits, like the
 cloud's), remembers them for 15 minutes, and never forwards an answer carrying one.
 
+## Bluetooth
+
+The stick's local protocol for the vendor's app, from
+[dimagord/wattseek-ble](https://github.com/dimagord/wattseek-ble/blob/main/PROTOCOL.md); the frame layout is at the top of
+[`src/wattwatch/protocol/ble.py`](../src/wattwatch/protocol/ble.py).
+
+| | |
+|---|---|
+| Service, characteristic | `0x00FF`, `0xFF01`: writes with response and notifications on the same one |
+| Frame | Length, protocol id 6, content length, device 1, function, AES-128-CBC content, CRC-16/Modbus (big-endian) |
+| Key | A constant of the vendor's app, the same for every unit, also used as the IV |
+| Session | The app's opening frame (function 0x18, parameter 54, a second constant), then reads |
+| Read | Function 0x17: the Modbus request without slave and function; the answer is byte count, data and the inverter's Modbus CRC. No request id: one at a time, matched by the number of registers |
+| Quirk | An answer declares two bytes more than it has. With 15 registers they no longer fit into the encrypted part, so the length declared is one more than what is sent: not an error |
+
+Reads of up to 92 registers in one frame work here with a good signal. Their answers go out as single 250-byte radio
+packets, though, which at about -80 dBm never arrived and ended the connection, while 16 registers did arrive
+(2026-12-26), so wattwatch keeps to 16 here too. When notifications are switched on, the stick first sends the bytes
+0, 1, 2, ... (not a frame).
+
 ## Register map
 
 [`src/wattwatch/protocol/registers.py`](../src/wattwatch/protocol/registers.py): addresses, scales, signedness,

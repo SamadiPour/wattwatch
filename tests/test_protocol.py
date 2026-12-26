@@ -171,7 +171,7 @@ def test_powered_down_also_when_the_bms_is_gone_and_nothing_runs():
 
 
 def test_no_read_is_longer_than_the_cloud_ever_reads():
-    from wattwatch.core.device import MAX_REGS_PER_READ
+    from wattwatch.transports.link import MAX_REGS_PER_READ
     assert MAX_REGS_PER_READ == 16
     for plan in registers.TIERS.values():
         for span, members in plan:

@@ -2,6 +2,8 @@
 
   wattwatch run [-c FILE]          run the daemon from a config file
   wattwatch listen [options]       quick check: accept the stick, print every reading, no config needed
+                                   (with --ble ADDRESS: read it over Bluetooth instead)
+  wattwatch scan [--all]           inverters in Bluetooth range (needs bleak)
   wattwatch cert DIR               make a self-signed certificate for the stick-facing TLS listener
   wattwatch config                 print an example config
   wattwatch decode [FILE]          decode a stick message (JSON) from a file or stdin
@@ -75,7 +77,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     path = args.config or os.environ.get("WATTWATCH_CONFIG") or "wattwatch.toml"
     cfg = config.load(path)
     _logging(args.log_level or cfg.log_level)
-    if cfg.server.tls:
+    if cfg.server.tls and cfg.uses_sticks:
         ensure_cert(cfg.server.certfile, cfg.server.keyfile)
     from ..core.app import App
     asyncio.run(_serve(App(cfg)))
@@ -91,7 +93,9 @@ def cmd_listen(args: argparse.Namespace) -> int:
                                keyfile=args.key or "")
     cfg.cloud.mode = args.cloud
     cfg.poll.interval = args.interval
-    if cfg.server.tls:
+    if args.ble:
+        cfg.devices = [config.Device(transport="ble", address=args.ble, name="inverter")]
+    elif cfg.server.tls:
         if not args.cert:
             cfg.server.certfile = str(Path(args.data_dir) / "tls" / "stick.crt")
             cfg.server.keyfile = str(Path(args.data_dir) / "tls" / "stick.key")
@@ -109,6 +113,25 @@ def cmd_listen(args: argparse.Namespace) -> int:
     if args.traffic:
         app.server.on_traffic = lambda d, cid, topic, payload: print(f"{d} {topic} {payload[:300]!r}", flush=True)
     asyncio.run(_serve(app))
+    return 0
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    from ..transports import ble
+    from ..transports.link import LinkError
+    _logging(args.log_level or "warning")
+    try:
+        found = asyncio.run(ble.scan(args.timeout, args.all))
+    except LinkError as e:
+        print(e, file=sys.stderr)
+        return 2
+    for f in found:
+        print(f"{f.address:38} {f.rssi if f.rssi is not None else '?':>4} dBm  {f.name or '(no name)'}"
+              f"{'' if f.stick else '  (not an inverter)'}")
+    if not any(f.stick for f in found):
+        print("no inverter seen: out of range, or another Bluetooth client (the vendor's app?) is connected to it",
+              file=sys.stderr)
+        return 1
     return 0
 
 
@@ -467,9 +490,16 @@ def main(argv: list[str] | None = None) -> int:
     li.add_argument("--cloud", default="off", choices=["off", "readonly", "mirror"])
     li.add_argument("--interval", type=float, default=30.0)
     li.add_argument("--data-dir", default="./data")
+    li.add_argument("--ble", metavar="ADDRESS", help="read this inverter over Bluetooth instead (see wattwatch scan)")
     li.add_argument("--traffic", action="store_true", help="print every MQTT message")
     li.add_argument("--log-level")
     li.set_defaults(func=cmd_listen)
+
+    sc = sub.add_parser("scan", help="inverters in Bluetooth range")
+    sc.add_argument("--timeout", type=float, default=15.0, help="seconds to listen (default %(default)s)")
+    sc.add_argument("--all", action="store_true", help="every Bluetooth device, not only inverters")
+    sc.add_argument("--log-level")
+    sc.set_defaults(func=cmd_scan)
 
     ed = sub.add_parser("edge", help="hold the stick's connection in front of wattwatch, across its restarts")
     ed.add_argument("--listen", default="0.0.0.0:8883", help="where the stick connects (default %(default)s)")
