@@ -14,6 +14,8 @@ Wants=network-online.target
 Type=simple
 User=wattwatch
 Group=wattwatch
+# Bluetooth (docs/bluetooth.md): pip install bleak, and let the user talk to BlueZ:
+# SupplementaryGroups=bluetooth
 WorkingDirectory=/var/lib/wattwatch
 EnvironmentFile=-/etc/wattwatch.env
 Environment=PYTHONUNBUFFERED=1

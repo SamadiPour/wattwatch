@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from wattwatch.protocol import modbus, safety, stick
+from wattwatch.protocol import ble, modbus, safety, stick
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "wattwatch"
 
@@ -68,6 +68,40 @@ def test_build_read_only_ever_builds_reads():
     for start, count in [(0, 1), (0x42, 0x5C), (0x4100, 0x44), (0xFF00, 0x10)]:
         f = modbus.build_read(start, count)
         assert f[1] == modbus.FC_READ_HOLDING and safety.is_read_frame(f)
+
+
+def test_bluetooth_reads_of_the_map_and_the_unlock_pass():
+    safety.check_ble_frame(ble.wrap_read(modbus.build_read(0x0042, 0x5C)))
+    safety.check_ble_frame(ble.UNLOCK)
+
+
+def _tunnel(header: bytes, body: bytes, function: int = ble.TUNNEL) -> bytes:
+    return ble._frame(function, b"000000000" + header + body)
+
+
+@pytest.mark.parametrize("bad", [
+    _tunnel(b"\x69\x55\x40\x6c\x7f", frame(bytes([1, 0x10, 0x41, 0x02, 0, 1, 2, 0, 1]))[2:]),  # the app's write
+    _tunnel(b"\x69\x55\x43\x6c\x6c", frame(bytes([1, 0x10, 0x41, 0x02, 0, 1, 2, 0, 1]))[2:]),  # dressed as a read
+    _tunnel(b"\x69\x55\x43\x6c\x6c", frame(bytes([1, 0x06, 0x41, 0x02, 0x00, 0x01]))[2:]),
+    _tunnel(b"\x69\x55\x43\x6c\x6c", modbus.build_read(0x1000, 2)[2:]),  # outside the register map
+    _tunnel(b"\x69\x55\x43\x6c\x6c", modbus.build_read(0x0050, 2)[2:], ble.SET_PARAMETER),
+    _tunnel(b"\x69\x55\x4a\x6c\x6c", b"\x00\x11\x00\x09192.0.2.1", ble.SET_PARAMETER),  # the stick's server
+    _tunnel(b"\x69\x55\x4a\x6c\x6c", b"\x00\x36\x00\x04abcd", ble.SET_PARAMETER),  # another key
+    ble.UNLOCK[:-1] + b"\x00",
+    b"",
+])
+def test_anything_else_is_refused_over_bluetooth(bad):
+    with pytest.raises(safety.ReadOnlyViolation):
+        safety.check_ble_frame(bad)
+
+
+def test_bluetooth_is_written_in_one_guarded_place():
+    calls = [(path.name, line.strip()) for path in SRC.rglob("*.py")
+             for line in path.read_text(encoding="utf-8").splitlines() if "write_gatt" in line]
+    assert [name for name, _ in calls] == ["ble.py"]
+    source = (SRC / "transports" / "ble.py").read_text(encoding="utf-8")
+    send = source[source.index("async def _send("):source.index("def _on_notify(")]
+    assert send.index("safety.check_ble_frame(frame)") < send.index("write_gatt_char")
 
 
 def test_no_write_builder_anywhere():

@@ -8,7 +8,7 @@
 |---|---|---|
 | `<base>/status` | yes | `online` / `offline` (last will) |
 | `<base>/<device>/state` | `mqtt.retain` | The latest reading, every key present (`null` = no data yet) |
-| `<base>/<device>/status` | `mqtt.retain` | Health: stick, cloud relay, reading age, counters |
+| `<base>/<device>/status` | `mqtt.retain` | Health: stick, cloud relay, reading age, counters. `transport` is `wifi` or `ble`; over Bluetooth `stick_connected` and `stick_signal` are about that connection and `link_error` says why there is none |
 | `<base>/<device>/availability` | `mqtt.retain` | `online` while the stick or a Bluetooth relay is connected and readings are fresh |
 | `<base>/<device>/event` | no | `{"kind", "message", "severity", ...}`: the events listed under HTTP below |
 | `<base>/<device>/cloud_mode/set` | | Only with `mqtt.cloud_mode_control`: `off`, `readonly` or `mirror` |

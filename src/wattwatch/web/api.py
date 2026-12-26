@@ -69,9 +69,9 @@ def register(r: Router, app: App) -> None:
 
     async def healthz(req: Request) -> Response:
         devices = [app.status(x) for x in app.runners.values()]
-        limit = max(3 * app.cfg.poll.interval, 900)
         ok = bool(devices) and all(d["connected"] and d["reading_age"] is not None
-                                   and d["reading_age"] <= limit for d in devices)
+                                   and d["reading_age"] <= max(3 * x.poll.interval, 900)
+                                   for d, x in zip(devices, app.runners.values(), strict=True))
         return json_response({"ok": ok, "devices": devices}, 200 if ok else 503)
 
     async def metrics(req: Request) -> Response:
@@ -153,7 +153,10 @@ def register(r: Router, app: App) -> None:
             raise HttpError(400, 'expected {"mode": "off" | "readonly" | "mirror"}') from e
         if d not in app.runners:
             raise HttpError(409, "the inverter's stick is not connected; the mode can change once it is")
-        app.set_cloud_mode(d, mode)
+        try:
+            app.set_cloud_mode(d, mode)
+        except ValueError as e:
+            raise HttpError(409, str(e)) from e
         return json_response(app.device_view(d))
 
     async def raw(req: Request) -> Response:
@@ -187,7 +190,7 @@ def register(r: Router, app: App) -> None:
             raise HttpError(400, 'what: "live", "counters", "settings" or "all"')
         runner = app.runners.get(d)
         if runner is None or not runner.link.attached:
-            raise HttpError(409, "the inverter's stick is not connected")
+            raise HttpError(409, "the inverter is not connected")
         try:
             ok = await asyncio.wait_for(runner.read_tiers(tiers), 60)
         except TimeoutError as e:

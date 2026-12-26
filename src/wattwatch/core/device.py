@@ -1,10 +1,11 @@
 """One inverter: schedules wattwatch's own reads and turns every answer into a reading.
 
-Readings come from four sources, all decoded the same way: `poll` (wattwatch's own reads, every
-`poll.interval` seconds), `upload` (the stick's periodic upload to the cloud), `cloud` (answers to
-the cloud's own requests, e.g. the app's Refresh) and `relay` (a Bluetooth relay's readings). Uploads the
-stick replays after a disconnect (`replay`) and readings a relay had to hold become history readings, at the
-time they were taken, and never touch the current state.
+Its link is the Wi-Fi stick's (transports/link.py) or a Bluetooth one (transports/ble.py). Readings come from four
+sources, all decoded the same way: `poll` (wattwatch's own reads, every `poll.interval` seconds; the only source
+over Bluetooth), `upload` (the stick's periodic upload to the cloud), `cloud` (answers to the cloud's own
+requests, e.g. the app's Refresh) and `relay` (a Bluetooth relay's readings, transports/relay.py). Uploads the stick
+replays after a disconnect (`replay`) and readings a relay had to hold become history readings, at the time they were
+taken, and never touch the current state.
 """
 
 from __future__ import annotations
@@ -17,23 +18,20 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from ..protocol import registers
-from ..transports.link import LinkError, StickLink
+from ..transports.link import MAX_REGS_PER_READ, LinkError, StickLink
 
 if TYPE_CHECKING:
     from ..config import Poll
+    from ..transports.ble import BleLink
     from .app import App
 
 log = logging.getLogger(__name__)
 
 SPAN_GIVE_UP = 3  # a merged span the inverter rejected this often is read block by block from then on
-# Registers per Modbus read, at most. The vendor cloud and the stick's own uploads never read more than 16 in one
-# frame; wattwatch's merged spans (up to 92) went with the stick freezing after 20-57 reads (2026-12-18/19), as an
-# answer that overflows a buffer sized for 16 would. Longer spans are read as their member blocks (all <= 16).
-MAX_REGS_PER_READ = 16
 
 
 class DeviceRunner:
-    def __init__(self, app: App, link: StickLink, device_id: str, poll: Poll) -> None:
+    def __init__(self, app: App, link: StickLink | BleLink, device_id: str, poll: Poll) -> None:
         self.app, self.link, self.id, self.poll = app, link, device_id, poll
         self.words: dict[int, int] = {}
         self.word_meta: dict[int, tuple[float, str]] = {}  # address -> (when, source) of its latest value
@@ -43,6 +41,7 @@ class DeviceRunner:
         self.polls_failed = 0
         self.readings_dropped = 0  # readings of the inverter switching off, see registers.powered_down
         self.span_failures: dict[tuple[int, int], int] = {}
+        self.read_at: dict[tuple[int, int], float] = {}  # block or span -> when it was last read (monotonic)
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         link.on_words = self.on_words
@@ -123,6 +122,10 @@ class DeviceRunner:
             if self.poll.interval <= 0:
                 await asyncio.sleep(30)
                 continue
+            if self.link.transport == "ble":
+                await self._read_due()
+                await asyncio.sleep(self.poll.interval)
+                continue
             now = time.monotonic()
             tiers = ["fast"]
             if now - last["medium"] >= self.poll.medium_every:
@@ -134,7 +137,18 @@ class DeviceRunner:
                     last[t] = now
             await asyncio.sleep(self.poll.interval)
 
-    async def read_tiers(self, tiers: list[str]) -> bool:
+    async def _read_due(self) -> None:
+        """A poll over Bluetooth: the live values, then what is due of the slower groups. Each block counts on its own:
+        a weak link that breaks every few reads goes on where it was and gets through all of them in the end. The
+        slower values come out with the next live ones, not in a reading of their own with live values gone old."""
+        await self.read_tiers(["fast"])
+        for tier, every in (("medium", self.poll.medium_every), ("slow", self.poll.slow_every)):
+            now = time.monotonic()
+            fresh = frozenset(b for b, t in self.read_at.items() if now - t < every)
+            await self.read_tiers([tier], skip=fresh, emit=False)
+
+    async def read_tiers(self, tiers: list[str], *, skip: frozenset[tuple[int, int]] = frozenset(),
+                         emit: bool = True) -> bool:
         plan = [item for t in tiers for item in registers.TIERS[t]]
         request: list[tuple[int, int]] = []
         for span, members in plan:
@@ -142,12 +156,16 @@ class DeviceRunner:
                 request.extend(members)
             else:
                 request.append(span)
+        request = [r for r in request if r not in skip]
+        if not request:
+            return True
         try:
             results = await self.link.read_spans(request)
         except LinkError as e:
             self.polls_failed += 1
             log.debug("%s: poll failed: %s", self.id, e)
             return False
+        self._note_read(results)
         words: dict[int, int] = {}
         retry: list[tuple[tuple[int, int], tuple[tuple[int, int], ...]]] = []
         for span, members in plan:
@@ -167,6 +185,7 @@ class DeviceRunner:
                 pieces = await self.link.read_spans([b for _, members in retry for b in members])
             except LinkError:
                 pieces = {}
+            self._note_read(pieces)
             for span, members in retry:
                 ok = 0
                 for block in members:
@@ -185,5 +204,10 @@ class DeviceRunner:
         self.words.update(words)
         now = time.time()
         self.word_meta.update(dict.fromkeys(words, (now, "poll")))
-        self._emit("poll", now)
+        if emit:
+            self._emit("poll", now)
         return True
+
+    def _note_read(self, results: dict[tuple[int, int], list[int] | None]) -> None:
+        now = time.monotonic()
+        self.read_at.update({r: now for r, regs in results.items() if regs is not None})

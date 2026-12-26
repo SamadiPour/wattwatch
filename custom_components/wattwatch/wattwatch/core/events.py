@@ -10,7 +10,8 @@ main values at the moment of the event. Kinds:
   fault     faults appeared or cleared (data: active)
   alarm     alarms appeared or cleared (data: active)
   settings  the inverter's settings changed, e.g. from the vendor app (data: changes, old, new)
-  link      the stick connected or went away; a Bluetooth relay came or went, or lost the inverter's Bluetooth
+  link      the stick (or the Bluetooth connection to it) connected or went away; a Bluetooth relay came or went, or
+            lost the inverter
   cloud     the cloud relay came up or went down; also the relay's own notes (a dropped cloud message, ...)
   guard     the read-only guard blocked a message wattwatch was about to send (always critical)
   app       wattwatch started
@@ -164,10 +165,11 @@ class ChangeDetector:
         before = self._stick.get(device)
         self._stick[device] = connected
         if before is not None and before != connected:
+            what = "Bluetooth" if st.get("transport") == "ble" else "Stick"
             if connected:
-                self._emit(device, "link", "Stick connected", "info")
+                self._emit(device, "link", f"{what} connected", "info")
             else:
-                self._emit(device, "link", "Stick disconnected", "warning")
+                self._emit(device, "link", f"{what} disconnected", "warning")
             self._cloud[device] = None  # the relay restarts with the stick; its first state is not news
         if not connected or st.get("cloud_mode") == "off":
             self._cloud[device] = None

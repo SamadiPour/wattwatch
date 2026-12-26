@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Bluetooth.** wattwatch can read an inverter over the stick's own Bluetooth, with nothing redirected and the
+  stick's cloud connection left as it is: `[[devices]]` with `transport = "ble"` and `address`. Every value comes that
+  way, also those a stick's uploads leave out, for sticks that freeze when read over Wi-Fi. `wattwatch scan` finds the
+  address, `wattwatch listen --ble ADDRESS` tries it without a config. Needs `bleak` (the new `ble` extra; the Docker
+  image has it). See [docs/bluetooth.md](docs/bluetooth.md).
+- Reads only, as over Wi-Fi: every Bluetooth frame passes a guard of its own, which opens the finished frame and lets
+  through register reads and the one fixed frame that starts a session.
+- `[[devices]] interval`: an inverter's own `poll.interval`, so a stick can stay at `0` next to a Bluetooth inverter.
+- When every inverter listed is read over Bluetooth, no port is opened for sticks and no certificate is needed.
+- Status (`/api/v1/devices`, MQTT) has `transport` and `link_error`. Not yet in the Home Assistant integration: use
+  the daemon with MQTT discovery there.
 - **Bluetooth relay** (`[relay]`, off by default): an ESP32 near the inverter reads it over Bluetooth and posts the raw
   registers to wattwatch over Wi-Fi, every live value every 30 s and the settings every 5 minutes, without a single
   request to the Wi-Fi stick. It keeps every reading in flash until wattwatch has it in the database, so nothing is

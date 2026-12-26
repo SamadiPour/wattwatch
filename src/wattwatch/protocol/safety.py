@@ -7,6 +7,9 @@ wattwatch never changes an inverter. Every message wattwatch itself sends to the
   map's own address ranges (`registers.ALLOWED_READ_RANGES`), and
 - answers to the stick's housekeeping requests (register, time sync, "no firmware update").
 
+Over Bluetooth every frame passes `check_ble_frame`, which lets through the same reads and the fixed frame that
+opens a session (`ble.UNLOCK`).
+
 There is no write builder anywhere in the code base. In `readonly` cloud mode, `cloud_readonly_verdict`
 decides what the vendor cloud may send: read requests (any address) and housekeeping answers that do
 not offer firmware.
@@ -16,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import modbus, registers, stick
+from . import ble, modbus, registers, stick
 
 
 class ReadOnlyViolation(ValueError):
@@ -64,6 +67,18 @@ def check_local_message(message: dict[str, Any]) -> dict[str, Any]:
             raise ReadOnlyViolation("wattwatch never offers firmware")
         return message
     raise ReadOnlyViolation(f"method {method!r} is not allowed")
+
+
+def check_ble_frame(frame: bytes) -> bytes:
+    """Raise ReadOnlyViolation unless wattwatch may send this frame over Bluetooth. It opens the finished frame, so
+    it judges what goes out and not what was meant to."""
+    if frame == ble.UNLOCK:
+        return frame
+    rtu = ble.unwrap_read(frame)
+    if rtu is None:
+        raise ReadOnlyViolation(f"not a read request over Bluetooth: {frame[:8].hex()}")
+    check_local_frame(rtu)
+    return frame
 
 
 def cloud_readonly_verdict(message: dict[str, Any] | None) -> tuple[bool, str]:

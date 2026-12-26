@@ -31,11 +31,13 @@ stay out of the file. Unknown settings are an error.
 | | `raw_own` | `false` | Store wattwatch's own reads and their answers too (about 5 MB a day) |
 | `[relay]` | `enabled` | `false` | Take readings from a Bluetooth relay ([relay.md](relay.md)). Needs `[web]` |
 | | `token` | | The relay's own token (not `web.token`): it can post readings and fetch its firmware, nothing else |
-| | `device` | the first `[[devices]]` name, or `inverter` | The inverter its readings belong to |
+| | `device` | the first `[[devices]]` name not on `transport = "ble"`, or `inverter` | The inverter its readings belong to. Not one wattwatch reads over Bluetooth itself: an inverter takes one Bluetooth connection |
 | | `interval` | `30` | Seconds between readings of every live value; at least 15 |
 | | `settings_every` | `300` | Seconds between reads of the inverter's settings |
 | | `firmware` | | A `wattwatch-relay.bin` to offer to relays that run another version |
 | `[[devices]]` | `stick_id`, `name` | `*`, the stick id | Names an inverter for topics and entity ids. If any are listed, sticks that match none are refused |
+| | `transport`, `address` | `wifi` | `ble`: read this inverter over Bluetooth, at this address or name ([bluetooth.md](bluetooth.md)). When every inverter listed is `ble`, `[server]` stays closed |
+| | `interval` | `poll.interval` | Seconds between reads of this inverter's live values. Over Bluetooth 30 when `poll.interval` is `0` |
 | `[mqtt]` | `enabled`, `host`, `port`, `username`, `password`, `tls`, `client_id` | off | The broker readings are published to |
 | | `base_topic` | `wattwatch` | See [api.md](api.md) |
 | | `discovery`, `discovery_prefix` | `true`, `homeassistant` | Home Assistant device discovery |

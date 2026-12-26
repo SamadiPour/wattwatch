@@ -21,6 +21,10 @@ that way and posts the raw registers to wattwatch over Wi-Fi. The firmware is a 
 The two work side by side: both feed the same inverter, and the relay's readings fill what the stick's leave out. A
 relay alone, without the stick redirected to wattwatch, is enough too.
 
+If the machine wattwatch runs on is in Bluetooth range of the inverter, it can read it [without a relay](bluetooth.md).
+The relay is for when it is not, or when no reading may be missing: it goes on while wattwatch is down. One or the
+other per inverter, as the module accepts one Bluetooth connection.
+
 ## Set up
 
 1. In wattwatch.toml, with a long random token:

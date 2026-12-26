@@ -9,13 +9,17 @@ import struct
 import time
 
 import pytest
-from fakes import STICK_ID, FakeStick, RegisterBank, wait_for
+from fakes import BLE_ADDRESS, STICK_ID, FakeBle, FakeStick, RegisterBank, wait_for
 from test_web import call
 
 from wattwatch import config
+from wattwatch.core import app as app_module
 from wattwatch.core.app import App
 from wattwatch.protocol import registers
+from wattwatch.sinks.mqtt import MqttSink
+from wattwatch.transports import ble as ble_transport
 from wattwatch.transports import relay
+from wattwatch.transports.ble import BleLink
 
 TOKEN = "relay-token"
 WORDS = {0x0042: 3, 0x0050: 2305, 0x0053: (-640) & 0xFFFF, 0x0080: 540, 0x0084: 98, 0x008B: 240}
@@ -150,6 +154,32 @@ async def test_the_stick_and_the_relay_feed_one_inverter(tmp_path):
         await app.stop()
 
 
+async def test_next_to_an_inverter_wattwatch_reads_over_bluetooth_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(ble_transport, "UNLOCK_WAIT", 0.0)
+    near = FakeBle(RegisterBank(words(x0050=2200)))
+    monkeypatch.setattr(app_module, "BleLink", type("Link", (BleLink,), {
+        "__init__": lambda self, address, name: BleLink.__init__(self, address, name, opener=near.opener)}))
+    cfg = make_cfg(tmp_path)
+    cfg.devices = [config.Device(name="near", transport="ble", address=BLE_ADDRESS),
+                   config.Device("*", "far")]
+    app = App(cfg)
+    await app.start()
+    try:
+        await post(app, message(reading(1)))
+        await wait_for(lambda: app.runners["near"].reading is not None)
+        near_st, far_st = (app.status(app.runners[d]) for d in ("near", "far"))
+        assert near_st["relay"] is None and near_st["connected"] and near_st["transport"] == "ble"
+        assert far_st["relay"]["inverter"] and far_st["connected"] and not far_st["stick_connected"]
+        assert app.runners["near"].reading["grid_voltage"] == 220.0
+        assert app.runners["far"].reading["grid_voltage"] == 230.5
+        assert (await asyncio.to_thread(call, app, "/healthz"))[0] == 200
+        sink = MqttSink(app, config.Mqtt())
+        assert "inverter_energy_today" in sink.discovery("far")["cmps"]
+        assert "inverter_energy_today" not in sink.discovery("near")["cmps"]  # only the relay reads it
+    finally:
+        await app.stop()
+
+
 async def test_link_events(app):
     events: list = []
     app.bus.subscribe("event", lambda item: events.append(item[2]))
@@ -205,6 +235,11 @@ async def test_without_a_relay_there_is_no_endpoint(tmp_path):
 def test_config():
     cfg = config.from_dict({"relay": {"enabled": True, "token": "t"}, "devices": [{"stick_id": "*", "name": "home"}]})
     assert cfg.relay_device == "home"
+    ble = {"transport": "ble", "address": BLE_ADDRESS, "name": "near"}
+    cfg = config.from_dict({"relay": {"enabled": True, "token": "t"}, "devices": [ble, {"name": "far"}]})
+    assert cfg.relay_device == "far"
+    with pytest.raises(ValueError, match="one Bluetooth connection"):
+        config.from_dict({"relay": {"enabled": True, "token": "t", "device": "near"}, "devices": [ble]})
     for bad in ({"enabled": True}, {"enabled": True, "token": "t", "interval": 1}):
         with pytest.raises(ValueError, match="relay"):
             config.from_dict({"relay": bad})

@@ -71,11 +71,19 @@ OURS_TTL = 900.0  # remember our execute ids this long, so late answers never le
 # The stick answers only the first 10 frames of one passthrough and drops the rest without a word (seen on
 # hardware), so longer reads go out as several requests.
 MAX_FRAMES = 10
+# Registers per Modbus read, at most. The vendor cloud and the stick's own uploads never read more than 16 in one
+# frame; wattwatch's merged spans (up to 92) went with the stick freezing after 20-57 reads (2026-12-18/19), as an
+# answer that overflows a buffer sized for 16 would. Over a weak Bluetooth signal the long answers do not get through
+# at all, short ones do (transports/ble.py). Longer spans are read as their member blocks (all <= 16).
+MAX_REGS_PER_READ = 16
 ONLINE_WINDOW = 900.0  # the stick counts as online while it spoke to us this recently
 REPLAY_AGE = 120.0  # a periodic upload taken longer ago than this is a replay, not the current state
 
 
 class StickLink:
+    transport = "wifi"
+    error: str | None = None
+
     def __init__(self, stick_id: str, name: str = "", cloud_mode: CloudMode | str = CloudMode.OFF, *,
                  inverter_id: str | None = None, upload_buffer: int = 288,
                  now: Callable[[], datetime] = lambda: datetime.now().astimezone()) -> None:

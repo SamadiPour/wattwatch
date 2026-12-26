@@ -1,4 +1,5 @@
-"""The daemon: config -> stick server, one DeviceRunner per stick, storage, sinks, web API and alerts."""
+"""The daemon: config -> stick server and Bluetooth links, one DeviceRunner per inverter, storage, sinks, web API and
+alerts."""
 
 from __future__ import annotations
 
@@ -10,8 +11,9 @@ import time
 from typing import Any
 
 from .. import __version__
-from ..config import Config, split_listen
+from ..config import Config, Device, split_listen
 from ..protocol import stick
+from ..transports.ble import BleLink
 from ..transports.link import CloudMode, StickLink
 from ..transports.relay import RelayReceiver
 from ..transports.server import CloudSettings, ServerSettings, StickServer
@@ -35,7 +37,7 @@ class App:
         self.started = time.time()
         self.bus = Bus()
         self.state = StateStore(cfg.data_dir)
-        self.links: dict[str, StickLink] = {}  # stick id -> link
+        self.links: dict[str, StickLink | BleLink] = {}  # stick id or Bluetooth address -> link
         self.runners: dict[str, DeviceRunner] = {}  # device id -> runner
         self.stored: dict[str, dict[str, Any]] = {}  # device id -> devices row (inverters seen before)
         host, port = split_listen(cfg.server.listen, 8883)
@@ -69,16 +71,19 @@ class App:
         dev = self.cfg.device_for(stick_id)
         if dev is None:
             return None
-        return self._add_device(dev.name or stick_id, stick_id)
+        return self._add_stick(dev, dev.name or stick_id, stick_id)
 
     def relay_runner(self) -> DeviceRunner:
         """The inverter a Bluetooth relay reads: the stick's, or one of its own if no stick ever connected."""
         device_id = self.cfg.relay_device
         if device_id not in self.runners:
-            self._add_device(device_id, (self.stored.get(device_id) or {}).get("stick_id") or "")
+            dev = next((d for d in self.cfg.devices if d.name == device_id), Device(name=device_id))
+            stick_id = (self.stored.get(device_id) or {}).get("stick_id") or ""
+            # Not a stick's id (digits): the address of an inverter wattwatch used to read over Bluetooth itself.
+            self._add_stick(dev, device_id, stick_id if stick_id.isdigit() else "")
         return self.runners[device_id]
 
-    def _add_device(self, device_id: str, stick_id: str) -> StickLink:
+    def _add_stick(self, dev: Device, device_id: str, stick_id: str) -> StickLink:
         saved = self.state.stick(stick_id)
         mode = saved.get("cloud_mode") or self.cfg.cloud.mode
         if mode != self.cfg.cloud.mode:
@@ -93,25 +98,34 @@ class App:
             link.on_traffic = lambda direction, topic, payload, kind: (
                 (kind != "own" or s.raw_own)
                 and self.db.add_raw(device_id, time.time(), direction, kind, topic, payload))
+        self._add(link, device_id, dev)
+        log.info("device %s = stick %s", device_id, stick_id or "none (Bluetooth relay only)")
+        if self.db and stick_id and not link.saved_register:
+            self._spawn(self._register_from_raw(link, device_id, stick_id))
+        return link
+
+    def _add_bluetooth(self, dev: Device) -> None:
+        link = BleLink(dev.address, dev.name)
+        self._add(link, link.name, dev)
+        log.info("device %s = Bluetooth %s", link.name, dev.address)
+        link.start()
+
+    def _add(self, link: StickLink | BleLink, device_id: str, dev: Device) -> None:
         link.on_event = lambda kind, msg, data: self.bus.publish(
             "event", (device_id, kind, msg, {"severity": default_severity(kind, msg), **data}))
-        runner = DeviceRunner(self, link, device_id, self.cfg.poll)
+        runner = DeviceRunner(self, link, device_id, self.cfg.poll_for(dev))
         before = self.runners.get(device_id)
         if before and not before.link.stick_id:  # known from a relay only until now
             runner.take_over(before)
             self._spawn(before.stop())
-        if stick_id:
-            self.links[stick_id] = link
+        if link.stick_id:
+            self.links[link.stick_id] = link
         self.runners[device_id] = runner
         runner.start()
-        log.info("device %s = stick %s", device_id, stick_id or "none (Bluetooth relay only)")
-        if self.db and stick_id and not link.saved_register:
-            self._spawn(self._register_from_raw(link, device_id, stick_id))
         if self.db:
-            self._spawn(self.db.upsert_device(device_id, device_id, stick_id))
+            self._spawn(self.db.upsert_device(device_id, device_id, link.stick_id))
             self.stored.setdefault(device_id, {"id": device_id, "name": device_id, "first_seen": time.time()})
-            self.stored[device_id]["stick_id"] = stick_id
-        return link
+            self.stored[device_id]["stick_id"] = link.stick_id
 
     async def _register_from_raw(self, link: StickLink, device_id: str, stick_id: str) -> None:
         """No registration in state.json (it is kept there since 0.4.1): take the stick's latest one from the
@@ -129,6 +143,8 @@ class App:
 
     def set_cloud_mode(self, device_id: str, mode: str) -> None:
         runner = self.runners[device_id]
+        if not isinstance(runner.link, StickLink):
+            raise ValueError("there is no cloud relay over Bluetooth")
         mode = CloudMode(mode)
         override = None if mode == CloudMode(self.cfg.cloud.mode) else str(mode)
         self.state.update(runner.link.stick_id, cloud_mode=override)
@@ -149,11 +165,12 @@ class App:
         st = link.stick_status
         age = runner.reading_age
         return {
-            "device": runner.id, "version": __version__,
+            "device": runner.id, "version": __version__, "transport": link.transport,
             "connected": link.attached or bool(relay_st and relay_st["online"]),
             "stick_connected": link.attached, "stick_online": link.online, "stick_known": bool(link.stick_id),
-            "relay": relay_st,
-            "inverter_sn": link.inverter_sn, "cloud_mode": str(link.cloud_mode),
+            "link_error": link.error, "relay": relay_st,
+            "inverter_sn": link.inverter_sn or (runner.reading or {}).get("inverter_serial"),
+            "cloud_mode": str(link.cloud_mode),
             "cloud": {k: cloud.get(k) for k in ("state", "error", "host")},
             "reading_age": None if age is None else round(age, 1),
             "last_source": (runner.reading or {}).get("source"),
@@ -182,6 +199,7 @@ class App:
     def device_view(self, device_id: str) -> dict[str, Any]:
         runner = self.runners.get(device_id)
         row = self.stored.get(device_id) or {}
+        poll = runner.poll if runner else self.cfg.poll
         status = self.status(runner) if runner else self._offline_status(device_id)
         if not status.get("inverter_sn"):
             status["inverter_sn"] = row.get("inverter_sn")
@@ -191,8 +209,7 @@ class App:
             "stick_id": runner.link.stick_id if runner else row.get("stick_id"),
             "connected": status["connected"],
             "last_ok": runner.last_reading if runner else None,
-            "poll": {"interval": self.cfg.poll.interval, "medium_every": self.cfg.poll.medium_every,
-                     "slow_every": self.cfg.poll.slow_every},
+            "poll": {"interval": poll.interval, "medium_every": poll.medium_every, "slow_every": poll.slow_every},
             "cloud_config_mode": self.cfg.cloud.mode,
             "first_seen": row.get("first_seen"),
         }
@@ -202,9 +219,10 @@ class App:
         return {
             "version": __version__, "started": self.started,
             "devices": [self.device_view(d) for d in self.device_ids()],
-            "server": {"listen": self.cfg.server.listen, "tls": self.cfg.server.tls,
+            "server": {"enabled": self.cfg.uses_sticks, "listen": self.cfg.server.listen, "tls": self.cfg.server.tls,
                        "allow_from": list(self.cfg.server.allow_from),
-                       "sticks": sorted(sid for sid, link in self.links.items() if link.attached)},
+                       "sticks": sorted(sid for sid, link in self.links.items()
+                                        if link.attached and link.transport == "wifi")},
             "cloud": {"mode": self.cfg.cloud.mode, "host": self.cfg.cloud.host},
             "relay": {"enabled": bool(self.relay), "device": self.cfg.relay_device if self.relay else None,
                       "interval": self.cfg.relay.interval, "settings_every": self.cfg.relay.settings_every},
@@ -355,9 +373,13 @@ class App:
             self.web = WebServer(self, host, port)
             await self.web.start()
         self.alerts.start()
-        await self.server.start()
+        if self.cfg.uses_sticks:
+            await self.server.start()
+        for dev in self.cfg.bluetooth:
+            self._add_bluetooth(dev)
         self._tasks.append(asyncio.create_task(self._status_loop(), name="status"))
-        log.info("wattwatch %s running (cloud mode %s)", __version__, self.cfg.cloud.mode)
+        log.info("wattwatch %s running (%s)", __version__,
+                 f"cloud mode {self.cfg.cloud.mode}" if self.cfg.uses_sticks else "Bluetooth only")
 
     async def stop(self) -> None:
         self._stopping = True
@@ -369,6 +391,8 @@ class App:
         await self.server.close()
         for runner in self.runners.values():
             await runner.stop()
+            if isinstance(runner.link, BleLink):
+                await runner.link.close()
         if self.web:
             await self.web.stop()
         for sink in self.sinks.values():

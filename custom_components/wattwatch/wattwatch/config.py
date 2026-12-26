@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +65,7 @@ class Relay:
     """A Bluetooth relay (ESP32) that posts the inverter's registers to the web server (docs/relay.md)."""
     enabled: bool = False
     token: str = ""  # the relay's own token, not web.token: it can only post readings
-    device: str = ""  # the [[devices]] name its readings belong to; empty = the first name there, or "inverter"
+    device: str = ""  # the [[devices]] name its readings belong to; empty = the first one not on "ble", or "inverter"
     interval: float = 30.0  # seconds between readings of every live value
     settings_every: float = 300.0  # the inverter's settings
     firmware: str = ""  # a wattwatch-relay.bin to offer to relays that run another version
@@ -75,6 +75,9 @@ class Relay:
 class Device:
     stick_id: str = "*"
     name: str = ""
+    transport: str = "wifi"  # wifi: the stick connects to [server] | ble: wattwatch connects over Bluetooth
+    address: str = ""  # ble: the stick's Bluetooth address or name (`wattwatch scan`)
+    interval: float | None = None  # seconds between reads for this inverter; None: poll.interval
 
 
 @dataclass(slots=True)
@@ -178,21 +181,40 @@ class Config:
         return str(p if p.is_absolute() else Path(self.data_dir) / p)
 
     @property
+    def bluetooth(self) -> list[Device]:
+        return [d for d in self.devices if d.transport == "ble"]
+
+    @property
+    def uses_sticks(self) -> bool:
+        """Whether Wi-Fi sticks may connect: not when every inverter listed is read over Bluetooth."""
+        return not self.devices or len(self.bluetooth) < len(self.devices)
+
+    @property
     def relay_device(self) -> str:
-        """The device id the relay's readings belong to."""
-        return self.relay.device or next((d.name for d in self.devices if d.name), "inverter")
+        """The device id the relay's readings belong to: by default the first inverter wattwatch does not read over
+        Bluetooth itself."""
+        return self.relay.device or next((d.name for d in self.devices if d.name and d.transport == "wifi"), "inverter")
 
     def device_for(self, stick_id: str) -> Device | None:
         """The [[devices]] entry for a stick; None if devices are listed and none matches."""
         if not self.devices:
             return Device(stick_id, "")
-        for d in self.devices:
+        sticks = [d for d in self.devices if d.transport == "wifi"]
+        for d in sticks:
             if d.stick_id == stick_id:
                 return d
-        for d in self.devices:
+        for d in sticks:
             if d.stick_id in ("*", ""):
                 return d
         return None
+
+    def poll_for(self, device: Device) -> Poll:
+        """[poll] with the device's own interval. `poll.interval = 0` (only the stick's uploads) means nothing over
+        Bluetooth, which has no uploads, so the default applies there; nor does Bluetooth need to settle."""
+        interval = self.poll.interval if device.interval is None else device.interval
+        if device.transport == "ble":
+            return replace(self.poll, interval=interval or Poll().interval, settle_seconds=0.0)
+        return replace(self.poll, interval=interval)
 
 
 def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
@@ -201,6 +223,24 @@ def _section(cls: type, raw: dict[str, Any], where: str) -> Any:
     if unknown:
         raise ValueError(f"unknown setting(s) in [{where}]: {', '.join(sorted(unknown))}")
     return cls(**raw)
+
+
+def _check_devices(devices: list[Device]) -> None:
+    for d in devices:
+        if d.transport not in ("wifi", "ble"):
+            raise ValueError(f"devices.transport must be wifi or ble, not {d.transport!r}")
+        if d.interval is not None and d.interval < 0:
+            raise ValueError("devices.interval must not be negative")
+        if d.transport == "wifi":
+            if d.address:
+                raise ValueError('devices.address is for transport = "ble"')
+            continue
+        if not d.address:
+            raise ValueError('a device with transport = "ble" needs an address (see `wattwatch scan`)')
+        if d.interval == 0:
+            raise ValueError("devices.interval = 0 would read nothing over Bluetooth")
+        if sum((x.name or x.address) == (d.name or d.address) for x in devices) > 1:
+            raise ValueError(f"two devices are named {d.name or d.address!r}")
 
 
 def from_dict(raw: dict[str, Any]) -> Config:
@@ -225,6 +265,7 @@ def from_dict(raw: dict[str, Any]) -> Config:
             raise ValueError(f"unknown setting {key!r}")
     cfg = Config(**kw)
     CloudMode(cfg.cloud.mode)  # validates
+    _check_devices(cfg.devices)
     if cfg.web.auth not in ("changes", "all", "none"):
         raise ValueError("web.auth must be changes, all or none")
     if cfg.relay.enabled:
@@ -234,6 +275,9 @@ def from_dict(raw: dict[str, Any]) -> Config:
             raise ValueError("[relay] needs [web] enabled: the relay posts its readings to the web server")
         if cfg.relay.interval < 15:  # the relay refuses more than one read a second
             raise ValueError("relay.interval must be at least 15 seconds")
+        if any((d.name or d.address) == cfg.relay_device for d in cfg.bluetooth):
+            raise ValueError(f"wattwatch reads {cfg.relay_device!r} over Bluetooth itself, and an inverter takes one "
+                             "Bluetooth connection: a relay cannot read it as well")
     return cfg
 
 

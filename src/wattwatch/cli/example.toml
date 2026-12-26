@@ -32,7 +32,8 @@ settle_seconds = 10
 [relay]                      # a Bluetooth relay (an ESP32 near the inverter) that posts its readings here; docs/relay.md
 enabled = false
 token = "${WATTWATCH_RELAY_TOKEN}"   # the relay's own token; it can post readings and nothing else
-device = ""                  # the [[devices]] name its readings belong to; "" = the first one, or "inverter"
+device = ""                  # the [[devices]] name its readings belong to; "" = the first one not on "ble", or
+                             # "inverter"
 interval = 30                # seconds between readings of every live value (15 or more)
 settings_every = 300         # the inverter's settings
 firmware = ""                # a wattwatch-relay.bin to offer to relays that run another version
@@ -40,6 +41,12 @@ firmware = ""                # a wattwatch-relay.bin to offer to relays that run
 # [[devices]]                # optional: name your inverter (used in MQTT topics and entity ids)
 # stick_id = "*"             # the stick's id, or "*" for any
 # name = "inverter"
+# interval = 30              # this inverter's own poll.interval
+
+# [[devices]]                # an inverter read over Bluetooth (needs bleak): see docs/bluetooth.md
+# name = "inverter"
+# transport = "ble"
+# address = "AA:BB:CC:DD:EE:FF"   # address or name from `wattwatch scan`
 
 [storage]                    # history in SQLite (data_dir/wattwatch.db): charts, energy, events, exports
 enabled = true

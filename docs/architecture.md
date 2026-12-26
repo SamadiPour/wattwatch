@@ -9,14 +9,15 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
  runtime     core/app (config → server, runners, storage, sinks) · core/events (what changed, in words)
              core/device (DeviceRunner: read plan, decode) · storage (readings, settings, events, hourly rollups)
                                   ▲ words {address: value}, source
- transports  server (StickServer/StickSession: TLS MQTT server for sticks)
+ transports  ble (BleLink: reads over Bluetooth, bleak; stands in for StickLink)
              relay (RelayReceiver: readings a Bluetooth relay posts to the web server)
+             server (StickServer/StickSession: TLS MQTT server for sticks)
              link (StickLink: forwarding rules, execute ids, housekeeping, guard)
              cloud (CloudRelay: the stick's own login to the vendor broker)
              mqtt (MQTT 3.1.1 both sides, from packwatch) · dns
                                   ▲ JSON messages, Modbus frames
  protocol    modbus (CRC, build_read, parse) · registers (map, read plan, decode)
- (sans-I/O)  stick (topics, methods, message builders) · safety (read-only guard)
+ (sans-I/O)  stick (topics, methods, message builders) · ble, aes (Bluetooth frames) · safety (read-only guard)
 ```
 
 | Decision | Why |
@@ -29,7 +30,8 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
 | Local answers to startup requests | The stick sends nothing until registration, time sync and the firmware check are answered; local monitoring must not depend on the cloud |
 | A Bluetooth relay posts raw registers, over HTTP | The relay's firmware knows no register map: wattwatch hands it the read plan and decodes. HTTP through the existing web server needs no new port and passes a reverse proxy |
 | A relay's post is answered only once it is in the database | The relay deletes a reading from its flash on that answer, so no crash on either side loses one; a sequence number keeps a repeated post from being stored twice |
-| Standard library only | Runs anywhere Python 3.11+ runs; the Home Assistant integration carries a copy of the library |
+| Standard library only | Runs anywhere Python 3.11+ runs; the Home Assistant integration carries a copy of the library. Bluetooth has no standard library support, so `bleak` is an extra, imported only when a Bluetooth inverter is configured; the few lines of AES its frames need are in `protocol/aes.py` |
+| A Bluetooth loss is reported after 3 min | Some sticks stop answering every few minutes, and a weak signal breaks connections all the time; both are back within a minute or so, and an event for each would bury the real ones |
 | SQLite, not CSV | One crash-safe file with indexed range queries, bucketed history for any zoom, hourly summaries that outlive reading retention; CSV, JSON and line protocol are exports ([storage.md](storage.md)) |
 | Energy from the inverter's counters | Daily figures match the vendor app; only the battery, which has no counter, is integrated from power |
 | Settings stored on change | They change rarely; a change is an event (someone used the vendor app), not noise in every row |

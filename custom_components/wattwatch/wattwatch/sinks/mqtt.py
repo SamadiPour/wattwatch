@@ -182,7 +182,9 @@ class MqttSink:
         d = slug(device)
         await self._pub(f"{self.base}/{d}/status", status)
         age = status.get("reading_age")
-        fresh = age is not None and age <= max(3 * self.app.cfg.poll.interval, 900)
+        runner = self.app.runners.get(device)
+        interval = runner.poll.interval if runner else self.app.cfg.poll.interval
+        fresh = age is not None and age <= max(3 * interval, 900)
         await self._pub(f"{self.base}/{d}/availability",
                         "online" if status.get("connected") and fresh else "offline")
 
@@ -198,6 +200,8 @@ class MqttSink:
         live = [{"topic": f"{self.base}/status"}, {"topic": f"{self.base}/{d}/availability"}]
         daemon = [{"topic": f"{self.base}/status"}]
         cmps: dict[str, dict[str, Any]] = {}
+        runner = self.app.runners.get(device)
+        ble = bool(runner) and runner.link.transport == "ble"
 
         def add(key: str, platform: str, name: str, topic: str, template: str, avail: list[dict[str, str]],
                 **extra: Any) -> None:
@@ -207,7 +211,7 @@ class MqttSink:
                          **{k: v for k, v in extra.items() if v is not None}}
 
         for reg in registers.REGISTERS:
-            if reg.relay and self.app.relay is None:
+            if reg.relay and not (self.app.relay and device == self.app.cfg.relay_device):
                 continue
             add(reg.key, "sensor", reg.name, state_t, f"{{{{ value_json.{reg.key} }}}}", live,
                 unit_of_measurement=reg.unit, device_class=reg.device_class, state_class=reg.state_class,
@@ -217,21 +221,25 @@ class MqttSink:
                 entity_category="diagnostic" if diagnostic else None)
         add("problem", "binary_sensor", "Problem", state_t,
             "{{ 'ON' if value_json.problem else 'OFF' }}", live, device_class="problem")
-        add("stick_connected", "binary_sensor", "Wi-Fi stick connected", status_t,
+        add("stick_connected", "binary_sensor", "Bluetooth connected" if ble else "Wi-Fi stick connected", status_t,
             "{{ 'ON' if value_json.stick_connected else 'OFF' }}", daemon, device_class="connectivity",
             entity_category="diagnostic")
-        add("cloud_connected", "binary_sensor", "Cloud relay connected", status_t,
-            "{{ 'ON' if value_json.cloud.state == 'connected' else 'OFF' }}", daemon, device_class="connectivity",
-            entity_category="diagnostic")
-        add("cloud_state", "sensor", "Cloud relay state", status_t, "{{ value_json.cloud.state }}", daemon,
-            icon="mdi:cloud-sync", entity_category="diagnostic")
+        if not ble:
+            add("cloud_connected", "binary_sensor", "Cloud relay connected", status_t,
+                "{{ 'ON' if value_json.cloud.state == 'connected' else 'OFF' }}", daemon, device_class="connectivity",
+                entity_category="diagnostic")
+            add("cloud_state", "sensor", "Cloud relay state", status_t, "{{ value_json.cloud.state }}", daemon,
+                icon="mdi:cloud-sync", entity_category="diagnostic")
         add("reading_age", "sensor", "Reading age", status_t, "{{ value_json.reading_age }}", daemon,
             unit_of_measurement="s", device_class="duration", state_class="measurement",
             entity_category="diagnostic")
-        add("stick_signal", "sensor", "Wi-Fi signal", status_t, "{{ value_json.stick_signal }}", daemon,
+        add("stick_signal", "sensor", "Bluetooth signal" if ble else "Wi-Fi signal", status_t,
+            "{{ value_json.stick_signal }}", daemon,
             unit_of_measurement="dBm", device_class="signal_strength", state_class="measurement",
             entity_category="diagnostic")
-        if self.cfg.cloud_mode_control:
+        if ble:
+            pass  # no cloud relay
+        elif self.cfg.cloud_mode_control:
             add("cloud_mode", "select", "Cloud relay mode", status_t, "{{ value_json.cloud_mode }}", daemon,
                 command_topic=f"{self.base}/{d}/cloud_mode/set", options=[str(m) for m in CloudMode],
                 icon="mdi:cloud-lock", entity_category="config")
@@ -239,8 +247,7 @@ class MqttSink:
             add("cloud_mode", "sensor", "Cloud relay mode", status_t, "{{ value_json.cloud_mode }}", daemon,
                 icon="mdi:cloud-lock", entity_category="diagnostic")
 
-        runner = self.app.runners.get(device)
-        sn = runner.link.inverter_sn if runner else None
+        sn = self.app.status(runner)["inverter_sn"] if runner else None
         name = f"WattSeek inverter {device[-4:]}" if device.isdigit() else device.replace("_", " ").capitalize()
         dev: dict[str, Any] = {"ids": [uid], "name": name,
                                "mf": "WattSeek (JSD Solar family)", "mdl": "Hybrid inverter", "sw": __version__}
