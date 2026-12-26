@@ -9,7 +9,7 @@
 | `<base>/status` | yes | `online` / `offline` (last will) |
 | `<base>/<device>/state` | `mqtt.retain` | The latest reading, every key present (`null` = no data yet) |
 | `<base>/<device>/status` | `mqtt.retain` | Health: stick, cloud relay, reading age, counters. `transport` is `wifi` or `ble`; over Bluetooth `stick_connected` and `stick_signal` are about that connection and `link_error` says why there is none |
-| `<base>/<device>/availability` | `mqtt.retain` | `online` while the stick is connected and readings are fresh |
+| `<base>/<device>/availability` | `mqtt.retain` | `online` while the stick or a Bluetooth relay is connected and readings are fresh |
 | `<base>/<device>/event` | no | `{"kind", "message", "severity", ...}`: the events listed under HTTP below |
 | `<base>/<device>/cloud_mode/set` | | Only with `mqtt.cloud_mode_control`: `off`, `readonly` or `mirror` |
 | `<discovery_prefix>/device/wattwatch_<device>/config` | yes | Home Assistant device discovery |
@@ -24,16 +24,20 @@ State example (abridged):
 ```
 
 `source` is `poll` (wattwatch's read), `upload` (the stick's own 5-minute upload) or `cloud` (an answer to the
-cloud's request, e.g. the app's Refresh). Keys: [`protocol/registers.py`](../src/wattwatch/protocol/registers.py).
+cloud's request, e.g. the app's Refresh) or `relay` (a [Bluetooth relay](relay.md)). Keys: [`protocol/registers.py`](../src/wattwatch/protocol/registers.py).
 
 Status example:
 
 ```json
-{"device": "inverter", "stick_connected": true, "cloud_mode": "readonly",
+{"device": "inverter", "connected": true, "stick_connected": true, "relay": null, "cloud_mode": "readonly",
  "cloud": {"state": "connected", "error": null, "host": "iot-broker-eur.ifpserver.com"},
  "reading_age": 4.2, "polls_ok": 120, "polls_failed": 0, "readings_dropped": 0, "stick_signal": -60,
  "to_cloud": 25, "from_cloud": 3, "dropped": 0, "kept_local": 120, "local_replies": 0}
 ```
+
+`connected` is true while the stick or a Bluetooth relay is connected. `relay` is `null` without `[relay]`, else
+its health: `online`, `inverter` (linked over Bluetooth), `seen_age`, `ble_rssi`, `wifi_rssi`, `queued`, `lost`,
+`missed`, `readings`, `late`, `uptime`, `fw`, ...
 
 ## HTTP
 
@@ -46,8 +50,8 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/healthz` | 200 while every stick is connected and readings are fresh, else 503; `{ok, devices: [status]}` |
-| GET | `/metrics` | Prometheus text: `wattwatch_<key>{device="..."}` for every numeric reading, plus `wattwatch_stick_connected`, `wattwatch_cloud_connected`, `wattwatch_reading_age_seconds`, counters |
+| GET | `/healthz` | 200 while every inverter's stick or relay is connected and readings are fresh, else 503; `{ok, devices: [status]}` |
+| GET | `/metrics` | Prometheus text: `wattwatch_<key>{device="..."}` for every numeric reading, plus `wattwatch_stick_connected`, `wattwatch_cloud_connected`, `wattwatch_reading_age_seconds`, `wattwatch_relay_*`, counters |
 | GET | `/api/v1/overview` | Version, start time, devices, stick server, cloud and poll settings, storage, outputs, alert settings and rules with their state (no secrets) |
 | GET | `/api/v1/auth` | `{auth, token_set, changes_allowed}` |
 | GET | `/api/v1/registers` | Every reading key: name, register address, unit, kind, decimals, group (`measurement`, `energy`, `setting`) |
@@ -66,18 +70,21 @@ did not come through a reverse proxy. Nothing in this API can change the inverte
 | POST ✎ | `/api/v1/devices/{id}/read` | `{"what": "live" \| "counters" \| "settings" \| "all"}`: read now (reads only); 409 while the stick is not connected |
 | PUT ✎ | `/api/v1/sinks/{name}` | `{"enabled": true \| false}`: switch an output (`mqtt`, `influxdb`) on or off; remembered |
 | PUT ✎ | `/api/v1/devices/{id}/cloud` | `{"mode": "off" \| "readonly" \| "mirror"}`: changes wattwatch's relay, never the inverter. 409 while the stick is not connected |
+| POST | `/api/v1/relay` | A Bluetooth relay's readings; only with `relay.token`. Format: [relay.md](relay.md#the-protocol) |
+| GET | `/api/v1/relay/firmware` | The relay's firmware (`relay.firmware`); only with `relay.token` |
 | GET | `/api/v1/export` | Download: `format=csv\|jsonl\|json\|influx`, `table=samples\|events\|daily\|settings`, `device`, range, `utc=1` |
 | GET | `/api/v1/stream` | Server-Sent Events: `reading`, `status`, `event`; `device=` filters, `topics=` selects. The latest reading of each inverter comes first |
 
 Event kinds: `grid` (lost, back with `outage_s`), `state`, `charge`, `fault`, `alarm` (`active`, `cleared`),
 `settings` (`changes`, `old`, `new`; every register of the settings block, unnamed ones as `register 0x41..`),
-`alert` (a rule fired, repeated or resolved: `rule`, `state`), `link` (stick connected or not), `cloud` (relay up
+`alert` (a rule fired, repeated or resolved: `rule`, `state`), `link` (stick connected or not; relay reporting, linked
+to the inverter or not), `cloud` (relay up
 or down, dropped messages), `guard` (a blocked message, always critical), `app` (wattwatch started, an output
 switched). `data.at` holds the inverter's state at the moment of the event.
 
 Readings also carry `firmware_version`, `protocol_version` and `inverter_serial` (as the vendor app shows them)
-and `settings_raw` (the settings block's unnamed registers). A reading's `source` is `poll`, `upload`, `cloud`
-or `replay` (an upload the stick replayed after a disconnect; stored at the time it was taken, never shown as
+and `settings_raw` (the settings block's unnamed registers). A reading's `source` is `poll`, `upload`, `cloud`,
+`relay` or `replay` (an upload the stick replayed after a disconnect; stored at the time it was taken, never shown as
 current).
 
 ```bash

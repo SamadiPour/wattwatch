@@ -29,6 +29,15 @@ medium_every = 300           # energy counters, temperatures, charge stage
 slow_every = 900             # settings (shown read-only)
 settle_seconds = 10
 
+[relay]                      # a Bluetooth relay (an ESP32 near the inverter) that posts its readings here; docs/relay.md
+enabled = false
+token = "${WATTWATCH_RELAY_TOKEN}"   # the relay's own token; it can post readings and nothing else
+device = ""                  # the [[devices]] name its readings belong to; "" = the first one not on "ble", or
+                             # "inverter"
+interval = 30                # seconds between readings of every live value (15 or more)
+settings_every = 300         # the inverter's settings
+firmware = ""                # a wattwatch-relay.bin to offer to relays that run another version
+
 # [[devices]]                # optional: name your inverter (used in MQTT topics and entity ids)
 # stick_id = "*"             # the stick's id, or "*" for any
 # name = "inverter"
@@ -77,7 +86,8 @@ ntfy = ""                    # e.g. "https://ntfy.sh/your-topic"
 stick_offline_minutes = 15
 cloud_down_minutes = 30
 stale_minutes = 15
-on = ["stick", "cloud", "guard", "cloud_dropped", "fault", "alarm", "stale", "rules"]
+relay_offline_minutes = 15   # the Bluetooth relay silent, or without the inverter
+on = ["stick", "cloud", "guard", "cloud_dropped", "fault", "alarm", "stale", "rules", "relay"]
 builtin_rules = true         # battery low / almost empty, overloaded, hot (see docs/configuration.md)
 
 # [[alerts.rules]]           # your own: fires when `when` has held for `for`

@@ -46,6 +46,19 @@ def render(app: App) -> str:
         metric("wattwatch_cloud_connected", "1 while the cloud relay is connected", "gauge", dev,
                (st["cloud"] or {}).get("state") == "connected" if st["transport"] == "wifi" else None)
         metric("wattwatch_reading_age_seconds", "Seconds since the last reading", "gauge", dev, st["reading_age"])
+        if (relay := st["relay"]) is not None:
+            metric("wattwatch_relay_online", "1 while the Bluetooth relay reports", "gauge", dev, relay["online"])
+            metric("wattwatch_relay_inverter_linked", "1 while the relay is linked to the inverter's Bluetooth",
+                   "gauge", dev, relay["inverter"])
+            for key, what in (("ble_rssi", "Bluetooth signal of the inverter at the relay (dBm)"),
+                              ("wifi_rssi", "Wi-Fi signal at the relay (dBm)"),
+                              ("queued", "Readings waiting in the relay's flash")):
+                metric(f"wattwatch_relay_{key}", what, "gauge", dev, relay.get(key))
+            for key, what in (("readings", "Readings received from the relay"),
+                              ("late", "Readings the relay had to hold before it could deliver them"),
+                              ("lost", "Readings the relay dropped because its queue was full"),
+                              ("missed", "Register reads the inverter did not answer")):
+                metric(f"wattwatch_relay_{key}_total", what, "counter", dev, relay.get(key))
         metric("wattwatch_stick_signal_dbm", "Wi-Fi signal the stick reports, or its Bluetooth signal",
                "gauge", dev, st["stick_signal"])
         for key in ("polls_ok", "polls_failed", "to_cloud", "from_cloud", "dropped", "kept_local", "local_replies"):

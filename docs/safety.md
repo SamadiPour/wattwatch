@@ -14,6 +14,9 @@
   stick. It decrypts the finished frame and lets through only the same register reads, and one fixed frame: the
   one the vendor's app opens a Bluetooth session with. That one hands the stick a constant of the app and changes
   nothing.
+- **A Bluetooth relay can only read.** Its firmware builds one kind of request, a 0x03 read, and refuses a plan of
+  more than one read a second. The plan wattwatch hands out passes the same guard as wattwatch's own reads. The
+  relay's token lets it post readings, nothing else ([relay.md](relay.md)).
 - **No controls.** The Home Assistant integration and MQTT discovery create sensors and binary sensors only.
   The one select (cloud relay mode) changes wattwatch, not the inverter.
 - **The vendor cloud, by mode.** `off`: nothing from the cloud reaches the stick. `readonly`: only read

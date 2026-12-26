@@ -247,7 +247,7 @@ function connectStream() {
   });
   on('status', ({device_id, data}) => {
     const d = S.devices.find((x) => x.id === device_id);
-    if (d) { d.status = data; d.connected = !!data.stick_connected; }
+    if (d) { d.status = data; d.connected = !!data.connected; }
     view?.status?.(device_id);
   });
 }
@@ -1214,10 +1214,13 @@ function hasPV(r) {
 
 /** Read over Bluetooth, not through the stick's own connection: no cloud relay, no uploads. */
 const isBle = (d) => d?.status?.transport === 'ble';
-/** online: the stick is connected and readings are fresh; waiting: connected, nothing fresh; offline: no stick. */
+/** Seconds between readings: the Bluetooth relay's when there is one, else wattwatch's own reads. */
+const readEvery = (d) => d?.status?.relay?.interval || d?.poll?.interval || 30;
+/** online: the stick, Bluetooth or a relay is connected and readings are fresh; waiting: connected, nothing fresh;
+    offline: none is. */
 function devState(d) {
-  if (!d?.status?.stick_connected) return 'offline';
-  const r = S.readings[d.id], limit = Math.max(120, (d.poll?.interval || 30) * 4);
+  if (!d?.status?.connected) return 'offline';
+  const r = S.readings[d.id], limit = Math.max(120, readEvery(d) * 4);
   return r && now() - r.ts <= limit ? 'online' : 'waiting';
 }
 
@@ -1283,7 +1286,7 @@ function describeEvent(e) {
       title = 'Inverter settings changed'; tone = 'warn';
       break;
     case 'link':
-      tone = /disconnected/.test(msg) ? 'warn' : 'good';
+      tone = /disconnected|not reporting|lost the/.test(msg) ? 'warn' : 'good';
       break;
     case 'cloud':
       if (/^Cloud relay connected/.test(msg)) tone = 'good';
@@ -1631,7 +1634,8 @@ function overviewView(main) {
         h('div', {class: 'banner-title'}, h('h1', null, x.name), statePill(st)),
         h('div', {class: 'banner-flow'}, flow.word, ageEl)),
       chips.length ? h('div', {class: 'chips'}, chips) : null,
-      st === 'offline' ? h('p', {class: 'banner-error is-warn'}, isBle(x) ? 'No Bluetooth connection to the inverter.' : 'The inverter\'s Wi-Fi stick is not connected to wattwatch.',
+      st === 'offline' ? h('p', {class: 'banner-error is-warn'}, isBle(x) ? 'No Bluetooth connection to the inverter.'
+        : x.status?.relay ? 'Neither the inverter\'s Wi-Fi stick nor the Bluetooth relay is connected to wattwatch.' : 'The inverter\'s Wi-Fi stick is not connected to wattwatch.',
         r ? ' Showing the last stored reading.' : null) : null);
     tickAge();
   }
@@ -1639,10 +1643,10 @@ function overviewView(main) {
     if (!ageEl) return;
     const ts = reading?.ts;
     const age = isNum(ts) ? now() - ts : null;
-    const stale = age != null && age > Math.max(90, (cur().poll?.interval || 30) * 4);
+    const stale = age != null && age > Math.max(90, readEvery(cur()) * 4);
     ageEl.className = 'age' + (stale ? ' is-stale' : '');
     ageEl.textContent = age == null ? '' : `Updated ${fmtAgo(age)}`;
-    ageEl.title = isNum(ts) ? `${fmtTime(ts)} · ${{poll: 'wattwatch read', upload: 'the stick\'s upload', cloud: 'answer to the cloud'}[reading.source] || reading.source}` : '';
+    ageEl.title = isNum(ts) ? `${fmtTime(ts)} · ${{poll: 'wattwatch read', upload: 'the stick\'s upload', cloud: 'answer to the cloud', relay: 'Bluetooth relay'}[reading.source] || reading.source}` : '';
   }
   function renderToday() {
     const r = reading || {}, pv = hasPV(r);
@@ -1944,7 +1948,7 @@ function cloudCard(d) {
     h('div', {class: 'split'}, host, status)), refresh};
 }
 
-const SOURCE_WORDS = {poll: 'wattwatch\'s own read', upload: 'the stick\'s periodic upload', cloud: 'an answer to the cloud (e.g. the app\'s Refresh)'};
+const SOURCE_WORDS = {poll: 'wattwatch\'s own read', upload: 'the stick\'s periodic upload', cloud: 'an answer to the cloud (e.g. the app\'s Refresh)', relay: 'the Bluetooth relay'};
 const SETTING_ORDER = ['output_priority', 'operating_mode', 'charging_priority', 'ac_charging_current', 'constant_charge_voltage', 'float_charge_voltage',
   'back_to_grid_voltage', 'back_to_battery_voltage', 'grid_low_voltage', 'grid_high_voltage'];
 /** Every named setting in register order, from /registers; the short list until that has loaded. */
@@ -1968,9 +1972,9 @@ function signalBars(dbm) {
 }
 function valueGroups(r) {
   const meta = S.registers || {}, groups = new Map();
-  const NAMES = {grid: 'Grid', load: 'Load', output: 'Output', battery: 'Battery', bms: 'BMS', pv: 'Solar', pv1: 'Solar', pv2: 'Solar'};
+  const NAMES = {grid: 'Grid', load: 'Load', output: 'Output', battery: 'Battery', bms: 'BMS', pv: 'Solar', pv1: 'Solar', pv2: 'Solar', charge: 'Battery', float: 'Battery', inverter: 'Inverter stage'};
   for (const [k, m] of Object.entries(meta)) {
-    if (m.group === 'setting') continue;
+    if (m.group === 'setting' || (m.relay && r?.[k] == null)) continue; // relay: only a Bluetooth relay reads it
     const g = m.group === 'energy' ? 'Energy counters' : m.kind === 'temperature' || k.startsWith('fan_') ? 'Temperatures and cooling' : NAMES[k.split('_')[0]] || 'Other';
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push([m.name, regValue(k, r?.[k])]);
@@ -1982,11 +1986,28 @@ function valueGroups(r) {
   return h('div', {class: 'kv-groups'}, [...groups].map(([g, rows]) => h('div', {class: 'kv-group'}, h('h3', null, g), kvTable(rows))));
 }
 
+const settingsMinutes = (d) => fmt(((d.status?.relay && S.overview?.relay?.settings_every) || d.poll?.slow_every || 900) / 60, 0);
+const signalWords = (dbm) => (isNum(dbm) && dbm < 0 ? [`${dbm} dBm`, signalBars(dbm)] : DASH);
+function relayTable(y) {
+  if (!y?.id) return empty('Not heard from yet.', 'The relay shows up here with its first post.');
+  const yes = (ok, a, b) => h('span', {class: ok ? 'ok-text' : 'crit-text'}, ok ? a : b);
+  return kvTable([['Reporting', [yes(y.online, 'yes', 'no'), ` · last heard ${fmtAgo(y.seen_age)}`]],
+    ['Inverter\'s Bluetooth', [yes(y.inverter, 'linked', 'not linked'), y.ble_name ? ` · ${y.ble_name}` : '']],
+    ['Bluetooth signal', signalWords(y.ble_rssi)], ['Wi-Fi signal', signalWords(y.wifi_rssi)],
+    ['Reads', `everything every ${fmt(y.interval, 0)} s${isNum(y.cycle_ms) ? `, in ${fmt(y.cycle_ms / 1000, 1)} s` : ''}`],
+    ['Readings', `${fmt(y.readings, 0)}${y.late ? ` · ${fmt(y.late, 0)} delivered late` : ''}`],
+    ['Waiting in its flash', fmt(y.queued, 0)],
+    ['Lost, queue full', y.lost ? h('b', {class: 'warn-text'}, fmt(y.lost, 0)) : fmt(y.lost, 0)],
+    ['Reads without answer', fmt(y.missed, 0)],
+    ['Running for', isNum(y.uptime) ? `${fmtHours(y.uptime)} (${y.reset || 'unknown'})` : DASH],
+    ['Firmware', y.fw || DASH], ['Relay ID', h('code', {class: 'wrap'}, y.id)]]);
+}
+
 function inverterView(main) {
   const d = dev();
   if (!d) return noDevices(main);
   const id = enc(d.id);
-  const identity = h('div'), stick = h('div'), settings = h('div'), history = h('div'), all = h('div');
+  const identity = h('div'), stick = h('div'), relay = h('div'), settings = h('div'), history = h('div'), all = h('div');
   const ble = isBle(d), cloud = ble ? null : cloudCard(d);
   const readResult = h('div', {class: 'read-result'});
   const READS = [['live', 'Live values'], ['counters', 'Energy counters'], ['settings', 'Settings'], ['all', 'Everything']];
@@ -2011,9 +2032,10 @@ function inverterView(main) {
   main.append(h('div', {class: 'page-head'}, h('h1', null, `Inverter · ${d.name}`)),
     ...(cloud ? [cloud.el] : []),
     h('div', {class: 'two-col'}, card({title: 'Identity'}, identity), card({title: ble ? 'Bluetooth' : 'Wi-Fi stick'}, stick)),
+    ...(d.status?.relay ? [card({title: 'Bluetooth relay', sub: 'A board near the inverter that reads it over Bluetooth and holds its readings while wattwatch or the network is away.'}, relay)] : []),
     card({title: 'Read now', sub: 'Ask the inverter for fresh values now. Reads only: wattwatch never writes to the inverter.'}, h('div', {class: 'btn-row'}, readButtons), readResult),
     h('div', {class: 'two-col'},
-      card({title: 'Settings', sub: 'wattwatch only reads these (every 15 minutes); change them in the WattSeek app.'}, settings),
+      card({title: 'Settings', sub: `wattwatch only reads these (every ${settingsMinutes(d)} minutes); change them in the WattSeek app.`}, settings),
       card({title: 'Settings history', sub: 'A new entry is stored only when something changed.'}, history)),
     card({title: 'Every value', sub: 'The latest reading, as decoded from the inverter\'s registers.'}, all));
 
@@ -2027,16 +2049,17 @@ function inverterView(main) {
       st.link_error && ['Problem', h('span', {class: 'crit-text'}, st.link_error)],
       [ble ? 'Signal when it connected' : 'Signal', isNum(st.stick_signal) ? [`${st.stick_signal} dBm`, signalBars(st.stick_signal)] : DASH],
       !ble && ['Upload to the cloud', isNum(st.stick_upload_minutes) ? `every ${st.stick_upload_minutes} min` : DASH],
-      ['wattwatch reads', x.poll ? `every ${fmt(x.poll.interval, 0)} s (counters ${fmt(x.poll.medium_every / 60, 0)} min, settings ${fmt(x.poll.slow_every / 60, 0)} min)` : DASH],
+      ['wattwatch reads', x.poll && !x.poll.interval ? 'none: only the stick\'s own uploads' : x.poll ? `every ${fmt(x.poll.interval, 0)} s (counters ${fmt(x.poll.medium_every / 60, 0)} min, settings ${fmt(x.poll.slow_every / 60, 0)} min)` : DASH],
       ['Reads', `${fmt(st.polls_ok, 0)} ok${st.polls_failed ? ` · ${fmt(st.polls_failed, 0)} failed` : ''}`],
       ['Requests', `${fmt(st.requests, 0)}${st.request_errors ? ` · ${fmt(st.request_errors, 0)} without answer` : ''}`],
       ble ? ['Connections made', fmt(st.connects, 0)] : ['Answers kept local', fmt(st.kept_local, 0)]]));
+    if (st.relay) relay.replaceChildren(relayTable(st.relay));
     const rawSettings = Object.entries(r?.settings_raw || {});
     const order = settingKeys();
     settings.replaceChildren(...(r && order.some((k) => r[k] != null) ? [kvTable(order.map((k) => [settingName(k), settingValue(k, r[k])])),
       rawSettings.length ? h('details', {class: 'more'}, h('summary', null, `Other settings registers (${rawSettings.length}, not named yet)`),
         kvTable(rawSettings.map(([k, v]) => [k, `${v} (0x${v.toString(16).toUpperCase().padStart(4, '0')})`]))) : null].filter(Boolean)
-      : [empty('Not read yet.', 'Settings are read every 15 minutes.')]));
+      : [empty('Not read yet.', `Settings are read every ${settingsMinutes(x)} minutes.`)]));
     all.replaceChildren(r ? valueGroups(r) : empty('No reading yet.'));
   }
   async function loadHistory() {
@@ -2191,7 +2214,9 @@ function systemView(main) {
       card({title: 'wattwatch'}, kvTable([['Version', o.version], ['Running since', o.started ? [fmtTime(o.started), ' (', timeAgo(o.started), ')'] : DASH],
         ['Stick server', srv.enabled === false ? 'off: every inverter is read over Bluetooth' : srv.listen ? `${srv.listen}${srv.tls ? ', TLS' : ', no TLS'}` : DASH], srv.enabled !== false && ['Allowed sticks', srv.allow_from?.length ? srv.allow_from.join(', ') : 'any address'],
         srv.enabled !== false && ['Sticks connected', fmt(srv.sticks?.length, 0)], srv.enabled !== false && ['Cloud relay (config)', `${CLOUD_NAMES[o.cloud?.mode] || o.cloud?.mode || DASH}${o.cloud?.host ? ' · ' + o.cloud.host : ''}`],
-        ['Reads', poll.interval ? `every ${fmt(poll.interval, 0)} s; counters every ${fmt(poll.medium_every / 60, 0)} min; settings every ${fmt(poll.slow_every / 60, 0)} min` : 'only the stick\'s own uploads']])),
+        ['Reads', poll.interval ? `every ${fmt(poll.interval, 0)} s; counters every ${fmt(poll.medium_every / 60, 0)} min; settings every ${fmt(poll.slow_every / 60, 0)} min` : 'only the stick\'s own uploads'],
+
+        ['Bluetooth relay', o.relay?.enabled ? `for ${o.relay.device}; everything every ${fmt(o.relay.interval, 0)} s, settings every ${fmt(o.relay.settings_every / 60, 0)} min` : 'not set up']])),
       card({title: 'Appearance'}, theme)),
     h('div', {class: 'two-col'},
       card({title: 'Database', sub: st.enabled ? `Readings kept ${st.retention_days ? `${fmt(st.retention_days, 0)} days` : 'forever'}; hourly summaries always. ${st.sample_interval ? `At most one reading every ${fmt(st.sample_interval, 0)} s.` : 'Every reading is stored.'}` : null}, storage),
@@ -2201,7 +2226,8 @@ function systemView(main) {
     card({title: 'Alerts', sub: 'Sent once when a problem starts and once when it clears.'}, kvTable([['Telegram', yes(al.telegram)], ['Webhook', yes(al.webhook)], ['ntfy', yes(al.ntfy)],
       ['Alerts on', al.on?.length ? h('span', {class: 'chips'}, al.on.map((k) => chip(humanize(k)))) : 'none'],
       ['Stick offline', isNum(al.stick_offline_minutes) ? `after ${fmt(al.stick_offline_minutes, 0)} min` : DASH], ['Cloud relay down', isNum(al.cloud_down_minutes) ? `after ${fmt(al.cloud_down_minutes, 0)} min` : DASH],
-      ['No fresh readings', isNum(al.stale_minutes) ? `after ${fmt(al.stale_minutes, 0)} min` : DASH]])),
+      ['No fresh readings', isNum(al.stale_minutes) ? `after ${fmt(al.stale_minutes, 0)} min` : DASH],
+      ...(o.relay?.enabled ? [['Relay not reading', isNum(al.relay_offline_minutes) ? `after ${fmt(al.relay_offline_minutes, 0)} min` : DASH]] : [])])),
     card({title: 'Access'}, access));
   drawAccess(); drawSinks(); drawRules();
   let lastSys = JSON.stringify([S.overview?.sinks, S.overview?.rules]);

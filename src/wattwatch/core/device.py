@@ -1,10 +1,11 @@
 """One inverter: schedules wattwatch's own reads and turns every answer into a reading.
 
-Its link is the Wi-Fi stick's (transports/link.py) or a Bluetooth one (transports/ble.py). Readings come from three
+Its link is the Wi-Fi stick's (transports/link.py) or a Bluetooth one (transports/ble.py). Readings come from four
 sources, all decoded the same way: `poll` (wattwatch's own reads, every `poll.interval` seconds; the only source
-over Bluetooth), `upload` (the stick's periodic upload to the cloud) and `cloud` (answers to the cloud's own
-requests, e.g. the app's Refresh). Uploads the stick replays after a disconnect become history readings
-(`replay`, at the time they were taken) and never touch the current state.
+over Bluetooth), `upload` (the stick's periodic upload to the cloud), `cloud` (answers to the cloud's own
+requests, e.g. the app's Refresh) and `relay` (a Bluetooth relay's readings, transports/relay.py). Uploads the stick
+replays after a disconnect (`replay`) and readings a relay had to hold become history readings, at the time they were
+taken, and never touch the current state.
 """
 
 from __future__ import annotations
@@ -60,26 +61,38 @@ class DeviceRunner:
         self._wake.set()
         self.app.status_changed(self)
 
+    def take_over(self, other: DeviceRunner) -> None:
+        """Continue from a runner of the same inverter (a relay's, when the stick connects for the first time)."""
+        self.words, self.word_meta = other.words, other.word_meta
+        self.reading, self.last_reading = other.reading, other.last_reading
+
     @property
     def reading_age(self) -> float | None:
         return None if self.last_reading is None else max(0.0, time.time() - self.last_reading)
 
-    def on_words(self, words: dict[int, int], source: str) -> None:
+    def on_words(self, words: dict[int, int], source: str, taken: float | None = None) -> None:
+        now = time.time() if taken is None else taken
         if registers.powered_down(registers.decode(words)):
-            self._dropped(source, time.time())
+            self._dropped(source, now)
             return
         self.words.update(words)
-        now = time.time()
         self.word_meta.update(dict.fromkeys(words, (now, source)))
-        self._emit(source)
+        self._emit(source, now)
 
-    def on_history(self, words: dict[int, int], taken: float) -> None:
-        """A replayed upload: a reading of its own, at the time it was taken; the current state stays."""
+    def on_relay(self, words: dict[int, int], taken: float) -> None:
+        self.on_words(words, "relay", taken)
+
+    def on_relay_history(self, words: dict[int, int], taken: float) -> None:
+        self.on_history(words, taken, "relay")
+
+    def on_history(self, words: dict[int, int], taken: float, source: str = "replay") -> None:
+        """A replayed upload, or a reading a relay had to hold: a reading of its own, at the time it was taken;
+        the current state stays."""
         decoded = registers.decode(words)
         if registers.powered_down(decoded):
-            self._dropped("replay", taken)
+            self._dropped(source, taken)
             return
-        reading: dict[str, Any] = {"ts": round(taken, 1), "source": "replay", **decoded}
+        reading: dict[str, Any] = {"ts": round(taken, 1), "source": source, **decoded}
         self.app.bus.publish("backfill", (self.id, reading))
 
     def _dropped(self, source: str, taken: float) -> None:
@@ -88,10 +101,10 @@ class DeviceRunner:
         log.info("%s: dropped a %s reading from %s with grid, battery and PV at 0 V (the inverter switching off)",
                  self.id, source, time.strftime("%H:%M:%S", time.localtime(taken)))
 
-    def _emit(self, source: str) -> None:
-        reading: dict[str, Any] = {"ts": round(time.time(), 1), "source": source, **registers.decode(self.words)}
+    def _emit(self, source: str, taken: float) -> None:
+        reading: dict[str, Any] = {"ts": round(taken, 1), "source": source, **registers.decode(self.words)}
         self.reading = reading
-        self.last_reading = time.time()
+        self.last_reading = taken
         self.app.bus.publish("reading", (self.id, reading))
 
     async def run(self) -> None:
@@ -192,7 +205,7 @@ class DeviceRunner:
         now = time.time()
         self.word_meta.update(dict.fromkeys(words, (now, "poll")))
         if emit:
-            self._emit("poll")
+            self._emit("poll", now)
         return True
 
     def _note_read(self, results: dict[tuple[int, int], list[int] | None]) -> None:

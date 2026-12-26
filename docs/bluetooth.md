@@ -79,6 +79,9 @@ in the `[LE]` section of `/etc/bluetooth/main.conf` (the unit is 10 ms), then `s
 ConnectionSupervisionTimeout=600
 ```
 
+Out of range altogether? An ESP32 near the inverter can read it and pass the values on over Wi-Fi: see
+[relay.md](relay.md).
+
 Beyond that, distance is what counts: a USB Bluetooth adapter on an extension cable, away from USB 3 devices (they
 disturb 2.4 GHz) and out of metal cases, does more than any setting.
 

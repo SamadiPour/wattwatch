@@ -51,6 +51,7 @@ The stick's local protocol for the vendor's app, from
 | Session | The app's opening frame (function 0x18, parameter 54, a second constant), then reads |
 | Read | Function 0x17: the Modbus request without slave and function; the answer is byte count, data and the inverter's Modbus CRC. No request id: one at a time, matched by the number of registers |
 | Quirk | An answer declares two bytes more than it has. With 15 registers they no longer fit into the encrypted part, so the length declared is one more than what is sent: not an error |
+| Exception | The inverter's exception code and the CRC of `01 83 <code>`, without a byte count |
 
 Reads of up to 92 registers in one frame work here with a good signal. Their answers go out as single 250-byte radio
 packets, though, which at about -80 dBm never arrived and ended the connection, while 16 registers did arrive
@@ -80,6 +81,14 @@ its Bluetooth link and the vendor app show:
 | `0x0150+0x08` | DC bus voltage (0x0154, 0.1 V): about 435 V on grid, 455 V on battery; fault 3 "Bus undervoltage" is it falling too low |
 | `0x0190+0x13` | The BMS block: link state (0x0191), remaining and full capacity (0x0198-0x0199, 10 mAh; 0xFFF6 in both means none reported, as with the BMS protocol on Pylon), the charge voltage the BMS asks for (0x019A), its current limits (0x019B-0x019C), alarm and fault words (0x01A1-0x01A2). 0x0193-0x0194 repeat 0x0088-0x0089. Read every poll: a BMS stops the output by dropping its discharge limit to 0, and the drop can be short |
 | `0x4100+0x44`, `0x4144+0x09` | Every setting the vendor app shows, named (output, battery, equalization, BMS, SOC, switches, feed-in, maximum discharge current); 0xFFF1 and 0xFFF2 mean "off" and "unlimited" |
+
+Read by a Bluetooth [relay](relay.md) only, on the same unit in 2026-12:
+
+| Span | Values |
+|---|---|
+| `0x0150+0x34` | The DC bus as above, and what the charger aims for after the BMS's wishes: constant and float voltage (0x0177-0x0178, 0.1 V), their currents (0x0179-0x017A, 0.1 A) |
+| `0x02AA+0x10` | The inverter stage: voltage, frequency, current, DC component (0x02AD, mV, signed), and the energy it delivered on battery or PV today, this month and in total (0x02B4-0x02B9, 32-bit, 10 Wh). Checked against the output counter over a power cut |
+| `0x0000+0x1C` | Not in one read: it crosses unmapped addresses and is answered with exception 04. `0x0000+0x0A` and `0x0010+0x0C` are fine |
 
 The cloud's "output" values (voltage, current, active and apparent power, percentage) are the load registers
 0x0058-0x005D here.

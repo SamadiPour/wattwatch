@@ -72,7 +72,8 @@ class StatusSensor(WattwatchEntity, SensorEntity):
 
 
 def build(app: App, runner: DeviceRunner) -> list[SensorEntity]:
-    out: list[SensorEntity] = [RegisterSensor(app, runner, reg) for reg in registers.REGISTERS]
+    out: list[SensorEntity] = [RegisterSensor(app, runner, reg) for reg in registers.REGISTERS
+                               if not reg.relay]
     out += [TextSensor(app, runner, key, name, diag) for key, name, diag in TEXT]
     out += [
         StatusSensor(app, runner, "cloud_state", "Cloud relay state", icon="mdi:cloud-sync"),

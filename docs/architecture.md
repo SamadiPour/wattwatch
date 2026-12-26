@@ -10,6 +10,7 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
              core/device (DeviceRunner: read plan, decode) · storage (readings, settings, events, hourly rollups)
                                   ▲ words {address: value}, source
  transports  ble (BleLink: reads over Bluetooth, bleak; stands in for StickLink)
+             relay (RelayReceiver: readings a Bluetooth relay posts to the web server)
              server (StickServer/StickSession: TLS MQTT server for sticks)
              link (StickLink: forwarding rules, execute ids, housekeeping, guard)
              cloud (CloudRelay: the stick's own login to the vendor broker)
@@ -27,6 +28,8 @@ the tests and Home Assistant. The layout follows [packwatch](https://github.com/
 | Execute ids decide what reaches the cloud | The cloud sees exactly its usual traffic; wattwatch's reads stay local |
 | One lock for passthrough | The stick runs frames one at a time; wattwatch's and the cloud's requests take turns |
 | Local answers to startup requests | The stick sends nothing until registration, time sync and the firmware check are answered; local monitoring must not depend on the cloud |
+| A Bluetooth relay posts raw registers, over HTTP | The relay's firmware knows no register map: wattwatch hands it the read plan and decodes. HTTP through the existing web server needs no new port and passes a reverse proxy |
+| A relay's post is answered only once it is in the database | The relay deletes a reading from its flash on that answer, so no crash on either side loses one; a sequence number keeps a repeated post from being stored twice |
 | Standard library only | Runs anywhere Python 3.11+ runs; the Home Assistant integration carries a copy of the library. Bluetooth has no standard library support, so `bleak` is an extra, imported only when a Bluetooth inverter is configured; the few lines of AES its frames need are in `protocol/aes.py` |
 | A Bluetooth loss is reported after 3 min | Some sticks stop answering every few minutes, and a weak signal breaks connections all the time; both are back within a minute or so, and an event for each would bury the real ones |
 | SQLite, not CSV | One crash-safe file with indexed range queries, bucketed history for any zoom, hourly summaries that outlive reading retention; CSV, JSON and line protocol are exports ([storage.md](storage.md)) |

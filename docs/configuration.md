@@ -29,6 +29,12 @@ stay out of the file. Unknown settings are an error.
 | | `retention_days`, `event_retention_days` | `0`, `0` | Delete readings or events older than this; `0` = never. Hourly summaries always stay |
 | | `raw_retention_days` | `3` | Keep the raw messages between the stick, wattwatch and the cloud this long, for debugging (`/api/v1/devices/<id>/raw`); `0` = do not store |
 | | `raw_own` | `false` | Store wattwatch's own reads and their answers too (about 5 MB a day) |
+| `[relay]` | `enabled` | `false` | Take readings from a Bluetooth relay ([relay.md](relay.md)). Needs `[web]` |
+| | `token` | | The relay's own token (not `web.token`): it can post readings and fetch its firmware, nothing else |
+| | `device` | the first `[[devices]]` name not on `transport = "ble"`, or `inverter` | The inverter its readings belong to. Not one wattwatch reads over Bluetooth itself: an inverter takes one Bluetooth connection |
+| | `interval` | `30` | Seconds between readings of every live value; at least 15 |
+| | `settings_every` | `300` | Seconds between reads of the inverter's settings |
+| | `firmware` | | A `wattwatch-relay.bin` to offer to relays that run another version |
 | `[[devices]]` | `stick_id`, `name` | `*`, the stick id | Names an inverter for topics and entity ids. If any are listed, sticks that match none are refused |
 | | `transport`, `address` | `wifi` | `ble`: read this inverter over Bluetooth, at this address or name ([bluetooth.md](bluetooth.md)). When every inverter listed is `ble`, `[server]` stays closed |
 | | `interval` | `poll.interval` | Seconds between reads of this inverter's live values. Over Bluetooth 30 when `poll.interval` is `0` |
@@ -42,8 +48,8 @@ stay out of the file. Unknown settings are an error.
 | | `auth` | `changes` | `changes`: the token is needed for changes only; `all`: for reads too (the dashboard asks for it); `none`: never |
 | | `cors` | `false` | Answer cross-origin requests (for a dashboard served elsewhere) |
 | `[alerts]` | `telegram_token`, `telegram_chat`, `webhook`, `ntfy` | | Where alerts go |
-| | `stick_offline_minutes`, `cloud_down_minutes`, `stale_minutes` | 15, 30, 15 | How long a problem lasts before it alerts |
-| | `on` | all | Which alerts: `stick`, `cloud`, `stale`, `guard`, `cloud_dropped`, `fault`, `alarm`, `rules` |
+| | `stick_offline_minutes`, `cloud_down_minutes`, `stale_minutes`, `relay_offline_minutes` | 15, 30, 15, 15 | How long a problem lasts before it alerts. `relay`: silent, or not linked to the inverter |
+| | `on` | all | Which alerts: `stick`, `cloud`, `stale`, `guard`, `cloud_dropped`, `fault`, `alarm`, `rules`, `relay` |
 | | `builtin_rules` | `true` | The built-in rules: battery low (SOC < 20 % for 2 min), almost empty (< 10 %), overloaded (load > 90 % for 1 min), hot (inverter > 75 °C for 2 min) |
 | `[[alerts.rules]]` | `name`, `when`, `for`, `severity`, `repeat`, `devices`, `enabled` | | A rule of your own: fires when `when` has held for `for` (`"2m"`), repeats every `repeat` while it holds (`"0"` = never), sends a note when it clears. `when` is an expression over the reading keys ([api.md](api.md)): `battery_soc < 30 and grid_voltage < 90`, `inverter_state == "battery_mode"`, `faults`, `(load_power - output_power) > 200`; a value the reading does not have makes it false |
 | `[influxdb]` | `enabled`, `url`, `version` (1 or 2), `org`, `bucket`, `token` (v2), `database`, `username`, `password` (v1), `measurement`, `batch_seconds` | off | Write every reading and event to InfluxDB (line protocol, batched, held while InfluxDB is unreachable) |
