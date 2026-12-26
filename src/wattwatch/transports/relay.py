@@ -1,4 +1,4 @@
-"""Bluetooth relay: a small board (ESP32, the wattwatch-relay firmware) next to the inverter
+"""Bluetooth relay: a small board next to the inverter (ESP32, github.com/SamadiPour/wattwatch-relay)
 reads its registers over Bluetooth and posts them here over Wi-Fi.
 
 The relay knows nothing about the registers. Every answer tells it what to read and how often (`plan`), and it

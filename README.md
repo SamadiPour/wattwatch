@@ -88,7 +88,7 @@ Two ways, pick one:
 | | |
 |---|---|
 | [The Wi-Fi stick](docs/stick.md) | Redirecting it, cloud relay modes, troubleshooting |
-| [Bluetooth relay](docs/relay.md) | Reading the inverter with an ESP32 instead of, or next to, the stick |
+| [Bluetooth relay](docs/relay.md) | Reading the inverter with an ESP32 ([wattwatch-relay](https://github.com/SamadiPour/wattwatch-relay)) instead of, or next to, the stick |
 | [Configuration](docs/configuration.md) | Every setting |
 | [Home Assistant](docs/home-assistant.md) | Integration and MQTT discovery |
 | [MQTT and HTTP API](docs/api.md) | Topics, payloads, endpoints, metrics |

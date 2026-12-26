@@ -1,7 +1,8 @@
 # Bluetooth relay
 
 The inverter's Wi-Fi module also speaks Bluetooth. A relay is a small board (ESP32) near the inverter that reads it
-that way and posts the raw registers to wattwatch over Wi-Fi. The firmware is a project of its own, `wattwatch-relay`.
+that way and posts the raw registers to wattwatch over Wi-Fi. The firmware is a project of its own,
+[wattwatch-relay](https://github.com/SamadiPour/wattwatch-relay).
 
 ```
  inverter ··· Bluetooth ··· ESP32 (queue in flash) ─── Wi-Fi, HTTP ───► wattwatch ─► SQLite, dashboard, ...
@@ -34,7 +35,7 @@ relay alone, without the stick redirected to wattwatch, is enough too.
    ```
 
 2. Flash the board and give it your Wi-Fi, wattwatch's address (`http://<host>:8080/api/v1/relay`) and the token: see
-   the firmware's README.
+   [the firmware's README](https://github.com/SamadiPour/wattwatch-relay#set-up).
 3. Put it where its LED blinks once every two seconds: linked to the inverter, and wattwatch answers. Two blinks:
    wattwatch does not answer. Three: no Bluetooth link to the inverter.
 
