@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl tzdata 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir '.[ble]' \
     && useradd --system --uid 10001 --home-dir /data wattwatch \
     && mkdir -p /data && chown wattwatch /data
 

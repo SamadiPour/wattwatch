@@ -11,8 +11,10 @@ import ssl
 import subprocess
 from pathlib import Path
 
-from wattwatch.protocol import modbus, stick
+from wattwatch.protocol import ble, modbus, stick
 from wattwatch.transports import mqtt as m
+from wattwatch.transports.ble import Found
+from wattwatch.transports.link import LinkError
 
 PRODUCT_KEY = "1_18ec3b61229"
 STICK_ID = "1235856371187654656"
@@ -109,6 +111,91 @@ class FakeStick:
 
     def methods(self, method: str) -> list[dict]:
         return [r for r in self.received if r.get("method") == method]
+
+
+BLE_ADDRESS = "AA:BB:CC:DD:EE:FF"
+BLE_MODULE = "SXDICTEST0"
+
+
+def ble_answer(registers: list[int]) -> bytes:
+    """As a real stick answers: the inverter's CRC after the data, and two bytes too many declared."""
+    data = b"".join(v.to_bytes(2, "big") for v in registers)
+    rtu = bytes([modbus.SLAVE, modbus.FC_READ_HOLDING, len(data)]) + data
+    content = BLE_MODULE[:9].encode() + b"\x61\x55\x5e\x6c\x6c" + rtu[2:] + modbus.crc16(rtu)
+    frame = bytearray(ble._frame(ble.TUNNEL, content)[:-2])
+    frame[4:6] = (len(content) + 2).to_bytes(2, "big")
+    return bytes(frame) + modbus.crc16(frame)[::-1]
+
+
+class FakeBle:
+    """The stick's Bluetooth side and bleak's client in one: `opener` stands in for transports.ble.open_client.
+    Answers reads from the bank in 20-byte notifications, after `delay`, with a status frame before each one."""
+
+    def __init__(self, bank: RegisterBank) -> None:
+        self.bank = bank
+        self.sent: list[bytes] = []  # every frame wattwatch wrote
+        self.reads: list[tuple[int, int]] = []
+        self.opened = self.closed = 0
+        self.unreachable = False
+        self.silent = 0  # leave this many of the next reads unanswered
+        self.drop_on: tuple[int, int] | None = None  # the connection ends whenever this is read
+        self.gone_after: int | None = None  # out of range for good after this many reads
+        self.delay = 0.0
+        self.is_connected = False
+        self._notify = self._on_lost = None
+        self._tasks: set[asyncio.Task] = set()
+
+    async def opener(self, target, on_lost):
+        await asyncio.sleep(0)
+        if self.unreachable:
+            raise LinkError(f"{target} not seen")
+        self.opened += 1
+        self.is_connected, self._on_lost = True, on_lost
+        return self, Found(BLE_ADDRESS, BLE_MODULE, -71)
+
+    async def start_notify(self, uuid, callback) -> None:
+        assert uuid == ble.CHAR_UUID
+        self._notify = callback
+
+    async def disconnect(self) -> None:
+        self.closed += 1
+        self.lose()
+
+    def lose(self) -> None:
+        if self.is_connected:
+            self.is_connected = False
+            self._on_lost(self)
+
+    async def write_gatt_char(self, uuid, frame, response) -> None:
+        assert uuid == ble.CHAR_UUID and response and self.is_connected
+        self.sent.append(bytes(frame))
+        rtu = ble.unwrap_read(bytes(frame))
+        if rtu is None:
+            return
+        _, _, start, count = modbus.parse_read_request(rtu)
+        self.reads.append((start, count))
+        if self.gone_after is not None and len(self.reads) > self.gone_after:
+            self.unreachable = True
+            self.lose()
+            return
+        if (start, count) == self.drop_on:
+            self.lose()
+            return
+        if self.silent:
+            self.silent -= 1
+            return
+        task = asyncio.ensure_future(self._answer([self.bank.words.get(start + i, 0) for i in range(count)]))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _answer(self, registers: list[int]) -> None:
+        await asyncio.sleep(self.delay)
+        self.notify(ble._frame(ble.SET_PARAMETER, b"SXDICTEST\x1a\x55\x4a\x00\x01status") + ble_answer(registers))
+
+    def notify(self, data: bytes) -> None:
+        for i in range(0, len(data), 20):
+            if self.is_connected:
+                self._notify(None, bytearray(data[i:i + 20]))
 
 
 class FakeBroker:

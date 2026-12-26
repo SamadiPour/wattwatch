@@ -32,6 +32,12 @@ settle_seconds = 10
 # [[devices]]                # optional: name your inverter (used in MQTT topics and entity ids)
 # stick_id = "*"             # the stick's id, or "*" for any
 # name = "inverter"
+# interval = 30              # this inverter's own poll.interval
+
+# [[devices]]                # an inverter read over Bluetooth (needs bleak): see docs/bluetooth.md
+# name = "inverter"
+# transport = "ble"
+# address = "AA:BB:CC:DD:EE:FF"   # address or name from `wattwatch scan`
 
 [storage]                    # history in SQLite (data_dir/wattwatch.db): charts, energy, events, exports
 enabled = true

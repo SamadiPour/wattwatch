@@ -19,7 +19,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 
 | | |
 |---|---|
-| **Connection** | The inverter's own Wi-Fi stick, redirected to wattwatch with a DNS override; no extra hardware |
+| **Connection** | The inverter's own Wi-Fi stick, redirected to wattwatch with a DNS override; no extra hardware. Or [Bluetooth](docs/bluetooth.md), with nothing to redirect |
 | **Readings** | Grid, load, output, battery and BMS, PV, energy counters, temperatures, state, charge stage, faults and alarms, settings (shown read-only) |
 | **Speed** | Every 30 s by default (the cloud gets one upload every 5 min) |
 | **Cloud relay** | `off` (local only, nothing reaches the vendor), `readonly` (the vendor app sees data; the cloud can only read), `mirror` (as without wattwatch); switchable at runtime |
@@ -33,7 +33,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Alerts** | Stick offline, cloud relay down, stale readings, inverter faults and alarms, blocked commands, and rules like `battery_soc < 30 and grid_voltage < 90` held for `5m` (built-in ones for low battery, overload and heat) → Telegram, ntfy, webhook |
 | **Updates** | `wattwatch edge` holds the stick's connection while wattwatch restarts, so an update never makes the stick reconnect (some stick firmware hangs on that) |
 | **Safety** | Read-only by construction: no write code anywhere, a guard on every frame wattwatch sends, tested |
-| **Footprint** | Pure Python standard library; runs on a Raspberry Pi, a NAS or in Docker |
+| **Footprint** | Pure Python standard library (Bluetooth needs `bleak`); runs on a Raspberry Pi, a NAS or in Docker |
 
 ## How it works
 
@@ -63,6 +63,9 @@ wattwatch listen --cloud readonly      # the same, and the vendor app keeps work
 Then point the stick at this machine (AdGuard Home, dnsmasq or a router rule; see [docs/stick.md](docs/stick.md))
 and make it reconnect. Readings appear within a minute.
 
+Or, within Bluetooth range of the inverter, with nothing to redirect: `pip install bleak`, `wattwatch scan`,
+`wattwatch listen --ble ADDRESS` ([docs/bluetooth.md](docs/bluetooth.md)).
+
 To run it for good: `wattwatch config > wattwatch.toml`, edit, `wattwatch run`; the dashboard is then on
 http://localhost:8080 (`[web] listen` opens it to your network). Docker files are in [`deploy/docker/`](deploy/docker/).
 
@@ -87,6 +90,7 @@ Two ways, pick one:
 | | |
 |---|---|
 | [The Wi-Fi stick](docs/stick.md) | Redirecting it, cloud relay modes, troubleshooting |
+| [Bluetooth](docs/bluetooth.md) | Reading the inverter over Bluetooth instead, or as well |
 | [Configuration](docs/configuration.md) | Every setting |
 | [Home Assistant](docs/home-assistant.md) | Integration and MQTT discovery |
 | [MQTT and HTTP API](docs/api.md) | Topics, payloads, endpoints, metrics |

@@ -30,6 +30,8 @@ stay out of the file. Unknown settings are an error.
 | | `raw_retention_days` | `3` | Keep the raw messages between the stick, wattwatch and the cloud this long, for debugging (`/api/v1/devices/<id>/raw`); `0` = do not store |
 | | `raw_own` | `false` | Store wattwatch's own reads and their answers too (about 5 MB a day) |
 | `[[devices]]` | `stick_id`, `name` | `*`, the stick id | Names an inverter for topics and entity ids. If any are listed, sticks that match none are refused |
+| | `transport`, `address` | `wifi` | `ble`: read this inverter over Bluetooth, at this address or name ([bluetooth.md](bluetooth.md)). When every inverter listed is `ble`, `[server]` stays closed |
+| | `interval` | `poll.interval` | Seconds between reads of this inverter's live values. Over Bluetooth 30 when `poll.interval` is `0` |
 | `[mqtt]` | `enabled`, `host`, `port`, `username`, `password`, `tls`, `client_id` | off | The broker readings are published to |
 | | `base_topic` | `wattwatch` | See [api.md](api.md) |
 | | `discovery`, `discovery_prefix` | `true`, `homeassistant` | Home Assistant device discovery |

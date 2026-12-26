@@ -26,6 +26,7 @@ services:
       - "127.0.0.1:8080:8080"  # dashboard and HTTP API ([web]); widen to "8080:8080" for your network
     volumes:
       - ./data:/data
+      # - /run/dbus:/run/dbus:ro   # Bluetooth, through the host's BlueZ (docs/bluetooth.md)
     environment:
       - TZ=Europe/Berlin       # your local time zone: the stick's clock is set from it when the cloud is off
       - WATTWATCH_MQTT_PASSWORD
