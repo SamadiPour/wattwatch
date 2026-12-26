@@ -71,6 +71,36 @@ async def test_new_register_gets_its_column_on_open(tmp_path):
     await d.close()
 
 
+async def test_new_hourly_value_is_filled_from_stored_readings(tmp_path):
+    path = tmp_path / "old.db"
+    hour = hour_start(time.time()) - 5 * HOUR
+    d = Database(path)
+    await d.open()
+    for i, fan in enumerate((20, 40, 60)):
+        d.add_sample("inverter", reading(hour + i * 60, fan_speed=fan))
+    d.add_sample("other", reading(hour + 60, fan_speed=99))
+    d.add_sample("inverter", reading(hour + HOUR, fan_speed=0))
+    await d.flush()
+    await catch_up(d)
+    await d.close()
+    conn = sqlite3.connect(path)
+    for s in ("avg", "min", "max"):  # as if the database predates the fan's summaries
+        conn.execute(f"ALTER TABLE rollup_hourly DROP COLUMN fan_speed_{s}")
+    conn.execute("INSERT INTO rollup_hourly (device_id, hour, n, load_power_avg) VALUES ('inverter', ?, 9, 400)",
+                 (hour - 99 * HOUR,))  # an hour whose readings are pruned
+    conn.commit()
+    conn.close()
+    d = Database(path)
+    await d.open()
+    rows = await d.query("SELECT fan_speed_avg AS a, fan_speed_min AS lo, fan_speed_max AS hi, load_power_avg AS w "
+                         "FROM rollup_hourly WHERE device_id='inverter' ORDER BY hour")
+    assert [(r["a"], r["lo"], r["hi"]) for r in rows] == [(None, None, None), (40, 20, 60), (0, 0, 0)]
+    assert rows[0]["w"] == 400  # the rest of a summary stays
+    long = await d.history("inverter", hour - 40 * 86400, time.time(), 500, ["load_power", "fan_speed"])
+    assert long["source"] == "hourly"
+    await d.close()
+
+
 async def test_rollup_energy_outage_and_daily(db):
     hour = int(local_midnight(1) + 10 * HOUR)  # yesterday 10:00 local
     # Two hours at one reading a minute. In the first hour the grid is down for 30 minutes (minutes 10-39):

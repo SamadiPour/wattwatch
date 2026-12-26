@@ -91,10 +91,15 @@ const DTF = {
   time: {hour: '2-digit', minute: '2-digit'},
   timeS: {hour: '2-digit', minute: '2-digit', second: '2-digit'},
   day: {month: 'short', day: 'numeric'},
+  shortY: {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'},
+  dayY: {year: 'numeric', month: 'short', day: 'numeric'},
   wday: {weekday: 'short', month: 'short', day: 'numeric'},
 };
-for (const k of Object.keys(DTF)) DTF[k] = new Intl.DateTimeFormat(undefined, DTF[k]);
+for (const k of Object.keys(DTF)) DTF[k] = new Intl.DateTimeFormat(undefined, DTF[k].hour ? {...DTF[k], hourCycle: 'h23'} : DTF[k]); // 24-hour times in every language
 const fmtTime = (ts, f = 'full') => (isNum(ts) ? DTF[f].format(new Date(ts * 1000)) : DASH);
+/** A stretch of time: days only from a week on, the year only when it is not this one. */
+const fmtWindow = (from, to) => DTF[(to - from >= 7 * 86400 ? 'day' : 'short') + (new Date(from * 1000).getFullYear() === new Date().getFullYear() ? '' : 'Y')]
+  .formatRange(new Date(from * 1000), new Date(to * 1000));
 const toLocalInput = (ts) => new Date(ts * 1000 - new Date(ts * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const ACRONYMS = {soc: 'SOC', bms: 'BMS', id: 'ID', pv: 'PV', pv1: 'PV1', pv2: 'PV2', ac: 'AC', mqtt: 'MQTT', sn: 'SN', wifi: 'Wi-Fi', kwh: 'kWh'};
 const humanize = (key) => {
@@ -111,6 +116,8 @@ const ICON = {
   sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.6v2.2M12 19.2v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m8 12.4 2.7 2.6L16.2 9.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v5.5M12 7.6v.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -159,7 +166,8 @@ const API = new URL('api/v1', location.href.split('#')[0]).pathname;
 const S = {
   overview: null, devices: [], device: null, auth: null, live: 'connecting', registers: null,
   readings: {}, // latest reading per device
-  range: store.get('range') || '24h', custom: null,
+  // the History window: its length (span: seconds, for a custom one) and where it ends (null: now, following new readings)
+  range: store.get('range') || '24h', span: null, end: null,
 };
 let token = store.get('token') || '';
 let view = null; // the mounted view: {reading, event, status, devices, tick, destroy}
@@ -631,25 +639,67 @@ function timeTicks(from, to, maxTicks) {
   });
 }
 
-/** Base for canvas plots: HiDPI sizing, resize, pointer and keyboard handling, time scale. */
+const HOLD_MS = 350; // a finger resting this long reads values instead of moving the window
+
+/**
+ * Base for canvas plots: HiDPI sizing, resize, pointer and keyboard handling, time scale. A plot can hold more rows
+ * (all) than its window from..to shows (rows), so the window can move at once. onPan(end) asks to move it.
+ */
 class CanvasPlot {
   constructor(host, height, label) {
     this.height = height;
     this.pad = {l: 40, r: 12, t: 10, b: 22};
-    this.from = 0; this.to = 1; this.rows = [];
+    this.from = 0; this.to = 1; this.bucket = 1;
+    this.all = []; this.rows = []; this.line = [];
+    this.pending = false; // the window's rows are still on their way
+    this.onPan = () => {};
     this.canvas = h('canvas', {tabindex: 0, role: 'img', 'aria-label': label});
     this.body = h('div', {class: 'plot-body'}, this.canvas);
     host.append(this.body);
     this.ctx = this.canvas.getContext('2d');
     this.ro = new ResizeObserver(() => this.schedule());
     this.ro.observe(this.body);
-    const move = (e) => { const r = this.canvas.getBoundingClientRect(); this.hover(e.clientX - r.left, e.clientY - r.top); };
-    this.canvas.addEventListener('pointermove', move);
-    this.canvas.addEventListener('pointerdown', move);
-    this.canvas.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch' && cursor.src === this) setCursor(null, null); });
+    this.pointers();
     this.canvas.addEventListener('blur', () => { if (cursor.src === this) setCursor(null, null); });
     this.canvas.addEventListener('keydown', (e) => this.key(e));
     plots.add(this);
+  }
+  /**
+   * A mouse reads values while it hovers and moves the window while it drags. A finger moves the window with a swipe
+   * and reads with a tap, or along the chart after resting on it. A sideways scroll (trackpad) moves the window too.
+   */
+  pointers() {
+    const cv = this.canvas;
+    let press = null; // {x, end, scale: where the drag began, mode: null (undecided), 'pan' or 'read', hold: timer}
+    const read = (e) => { const r = cv.getBoundingClientRect(); this.hover(e.clientX - r.left, e.clientY - r.top); };
+    const pan = (end) => { if (cursor.t != null) setCursor(null, null); this.onPan(end); };
+    cv.addEventListener('pointerdown', (e) => {
+      const touch = e.pointerType === 'touch';
+      if (!touch) read(e);
+      if (!e.isPrimary || e.button !== 0) return;
+      cv.setPointerCapture(e.pointerId); // a drag goes on outside the chart
+      press = {x: e.clientX, end: this.to, scale: this.secondsPerPixel(), mode: null};
+      if (touch) press.hold = setTimeout(() => { press.mode = 'read'; read(e); }, HOLD_MS);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!e.isPrimary) return;
+      if (press && !press.mode) {
+        if (Math.abs(e.clientX - press.x) < (e.pointerType === 'touch' ? 8 : 4)) return;
+        clearTimeout(press.hold);
+        press.mode = 'pan';
+        cv.classList.add('is-panning');
+      }
+      if (press?.mode === 'pan') pan(press.end - (e.clientX - press.x) * press.scale); else read(e);
+    });
+    cv.addEventListener('pointerup', (e) => { if (press && !press.mode && e.pointerType === 'touch') read(e); });
+    cv.addEventListener('lostpointercapture', () => { clearTimeout(press?.hold); press = null; cv.classList.remove('is-panning'); });
+    cv.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch' && cursor.src === this) setCursor(null, null); });
+    cv.addEventListener('contextmenu', (e) => { if (press?.mode === 'read') e.preventDefault(); }); // a long press on a phone
+    cv.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault(); // else the browser goes a page back
+      pan(this.to + e.deltaX * (e.deltaMode ? 16 : 1) * this.secondsPerPixel());
+    }, {passive: false});
   }
   destroy() { this.ro.disconnect(); plots.delete(this); }
   schedule() {
@@ -669,6 +719,7 @@ class CanvasPlot {
     return w;
   }
   x(t) { return this.pad.l + ((t - this.from) / (this.to - this.from)) * (this.w - this.pad.l - this.pad.r); }
+  secondsPerPixel() { return (this.to - this.from) / Math.max(1, this.w - this.pad.l - this.pad.r); }
   tAt(px) { return this.from + ((px - this.pad.l) / (this.w - this.pad.l - this.pad.r)) * (this.to - this.from); }
   drawTimeAxis(c, P, grid = true) {
     const bottom = this.height - this.pad.b;
@@ -678,7 +729,7 @@ class CanvasPlot {
     let lastRight = -Infinity;
     for (const [t, text, midnight] of timeTicks(this.from, this.to, Math.max(2, Math.floor((this.w - this.pad.l) / 80)))) {
       const x = Math.round(this.x(t)) + 0.5, tw = c.measureText(text).width;
-      if (x - tw / 2 < lastRight + 6 || x + tw / 2 > this.w) continue;
+      if (x - tw / 2 < lastRight + 6 || x + tw / 2 > this.w - this.pad.r + 12) continue;
       if (grid) {
         c.strokeStyle = midnight ? P.axis : P.grid;
         c.beginPath(); c.moveTo(x, this.pad.t); c.lineTo(x, bottom); c.stroke();
@@ -714,19 +765,31 @@ class CanvasPlot {
     this.hoverY = null;
     setCursor(this.rows[i]._x, this);
   }
-  setRange(rows, from, to, bucket) {
+  setData(rows, bucket) {
     for (const r of rows) r._x = r.t + bucket / 2; // plot each bucket at its middle
-    this.rows = rows; this.from = from; this.to = to; this.bucket = bucket;
-    // Break lines at gaps: three times the usual spacing of the data (or of the bucket).
-    const d = rows.slice(1).map((r, i) => r.t - rows[i].t).sort((a, b) => a - b);
-    this.gap = Math.max(bucket, d[d.length >> 1] || 0) * 3;
+    this.all = rows; this.bucket = bucket;
+    // Break lines at gaps: over three times the usual spacing of the readings around (or the bucket). Around, not of
+    // all: one chart can hold a stick's uploads every 5 minutes and a relay's readings every 30 seconds.
+    const d = rows.map((r, i) => (i ? r.t - rows[i - 1].t : 0));
+    rows.forEach((r, i) => {
+      const near = d.slice(Math.max(1, i - 5), i + 6).sort((a, b) => a - b);
+      r._gap = i > 0 && d[i] > 3 * Math.max(bucket, near[near.length >> 1]);
+    });
+  }
+  /** Show from..to of the rows held. */
+  setView(from, to) {
+    const index = (test) => { const i = this.all.findIndex(test); return i < 0 ? this.all.length : i; };
+    const a = index((r) => r.t + this.bucket > from), b = index((r) => r.t > to);
+    this.from = from; this.to = to;
+    this.rows = this.all.slice(a, b);
+    this.line = this.all.slice(Math.max(0, a - 1), b + 1); // and a neighbour on each side: lines run to the edges
     this.schedule();
   }
-  segments() {
+  segments(rows = this.line) {
     const out = [];
     let cur = [];
-    for (const r of this.rows) {
-      if (cur.length && r.t - cur[cur.length - 1].t > this.gap) { out.push(cur); cur = []; }
+    for (const r of rows) {
+      if (cur.length && r._gap) { out.push(cur); cur = []; }
       cur.push(r);
     }
     if (cur.length) out.push(cur);
@@ -738,10 +801,9 @@ class CanvasPlot {
    */
   spans(on) {
     const out = [];
-    let cur = null, last = null;
-    for (const r of this.rows) {
-      if (cur && r.t - last > this.gap) cur = null;
-      last = r.t;
+    let cur = null;
+    for (const r of this.all) {
+      if (r._gap) cur = null;
       const v = on(r);
       if (!cur) { if (v) out.push(cur = [r.t, r.t + this.bucket]); }
       else if (v || v == null) cur[1] = r.t + this.bucket;
@@ -752,11 +814,14 @@ class CanvasPlot {
 }
 
 /**
- * Time series chart. opts: title, unit, digits, height, zero (include 0), min/max (fixed range),
+ * Time series chart. opts: title, unit, digits, height, zero (include 0), min/max (fixed range), span (the least the
+ * y axis covers, so that a sensor flickering by its last digit does not fill the chart),
  * shade (row => bool, null when not known: tint the background while it holds, e.g. a grid outage),
- * series: [{key, label, color (CSS variable name), band (min/max band from <key>_min/_max), sign, fmt}].
+ * series: [{key, label, color (CSS variable name), band (min/max band from <key>_min/_max), sign, fmt, unit, right}].
  * A `sign` series is drawn green above zero and orange below (charging / discharging); sign: 'out' swaps the
  * two (battery power is positive while discharging). fmt(v) words a value for the legend and tooltip.
+ * right: [min, max] draws a series of another unit over the whole height, on a scale of its own at the right edge, and
+ * dotted, so it does not read as one of the others; without values there is no such scale.
  */
 const signColor = (s, v, P) => ((v >= 0) === (s.sign !== 'out') ? P['c-charge'] : P['c-discharge']);
 class TimeChart extends CanvasPlot {
@@ -767,16 +832,23 @@ class TimeChart extends CanvasPlot {
     super(fig, opts.height || 168, `${opts.title} chart. Use the arrow keys to read values.`);
     this.o = opts;
     this.vals = {};
+    this.items = {};
+    this.series = opts.series.filter((s) => !s.right); // those drawn: one with its own scale joins when it has values
     for (const s of opts.series) {
       this.vals[s.key] = h('b', {class: 'num'}, DASH);
       const sw = s.sign ? `background:linear-gradient(90deg,var(--c-${s.sign === 'out' ? 'discharge' : 'charge'}) 50%,var(--c-${s.sign === 'out' ? 'charge' : 'discharge'}) 50%)` : `background:var(--${s.color})`;
-      legend.append(h('span', {class: 'legend-item'}, h('i', {class: 'swatch', style: sw}), h('span', null, s.label), this.vals[s.key]));
+      legend.append(this.items[s.key] = h('span', {class: 'legend-item', hidden: !!s.right}, h('i', {class: s.right ? 'swatch swatch-dots' : 'swatch', style: s.right ? `color:var(--${s.color})` : sw}), h('span', null, s.label), this.vals[s.key]));
     }
   }
+  setData(rows, bucket) {
+    super.setData(rows, bucket);
+    this.series = this.o.series.filter((s) => !s.right || rows.some((r) => isNum(r[s.key])));
+    for (const s of this.o.series) this.items[s.key].hidden = !this.series.includes(s);
+  }
   draw() {
-    const c = this.ctx, w = this.size(), H = this.height, P = palette(), o = this.o;
+    const c = this.ctx, w = this.size(), H = this.height, P = palette(), o = this.o, other = this.series.find((s) => s.right);
     let lo = Infinity, hi = -Infinity;
-    for (const r of this.rows) for (const s of o.series) for (const k of s.band ? [s.key + '_min', s.key + '_max', s.key] : [s.key]) {
+    for (const r of this.rows) for (const s of this.series) for (const k of s.right ? [] : s.band ? [s.key + '_min', s.key + '_max', s.key] : [s.key]) {
       const v = r[k];
       if (isNum(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
     }
@@ -785,20 +857,29 @@ class TimeChart extends CanvasPlot {
     if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
     if (o.min != null) lo = Math.min(lo, o.min);
     if (o.max != null) hi = Math.max(hi, o.max);
+    if (hi - lo < o.span) {
+      const more = o.span - (hi - lo), up = !o.zero || (lo < 0 && hi > 0) ? 0.5 : lo < 0 ? 0 : 1; // around the values, or away from 0
+      lo -= more * (1 - up); hi += more * up;
+    }
     const yt = niceTicks(lo, hi, Math.max(2, Math.round(H / 42)));
-    const labels = yt.ticks.map((v) => fmt(v, yt.decimals));
-    this.pad.l = Math.ceil(Math.max(...labels.map((l) => c.measureText(l).width))) + 12;
+    const labels = yt.ticks.map((v) => fmt(v, yt.decimals)), widest = (texts) => Math.ceil(Math.max(...texts.map((l) => c.measureText(l).width))) + 12;
     const top = this.pad.t, bottom = H - this.pad.b;
-    const y = (v) => top + (1 - (v - yt.min) / (yt.max - yt.min)) * (bottom - top);
+    const scale = (min, max) => (v) => top + (1 - (v - min) / (max - min)) * (bottom - top);
+    const main = scale(yt.min, yt.max), right = other && scale(...other.right);
+    const marks = other ? [other.right[0], mean(other.right), other.right[1]].map((v) => [right(v), fmtU(v, 0, other.unit)]) : [];
+    this.pad.l = widest(labels);
+    this.pad.r = other ? widest(marks.map(([, text]) => text)) : 12;
     c.textAlign = 'right'; c.textBaseline = 'middle'; c.lineWidth = 1;
     yt.ticks.forEach((v, i) => {
-      const yy = Math.round(y(v)) + 0.5;
+      const yy = Math.round(main(v)) + 0.5;
       c.strokeStyle = v === 0 && yt.min < 0 ? P.axis : P.grid;
       c.beginPath(); c.moveTo(this.pad.l, yy); c.lineTo(w - this.pad.r, yy); c.stroke();
       c.fillStyle = P['text-3']; c.fillText(labels[i], this.pad.l - 7, yy);
     });
+    c.textAlign = 'left';
+    for (const [at, text] of marks) c.fillText(text, w - this.pad.r + 7, Math.round(at) + 0.5);
     this.drawTimeAxis(c, P);
-    if (o.shade && this.rows.length) {
+    if (o.shade) {
       c.fillStyle = alpha(P['warn-fill'], 0.13);
       for (const [from, to] of this.spans(o.shade)) {
         const x0 = Math.max(this.pad.l, this.x(from)), x1 = Math.min(w - this.pad.r, this.x(to));
@@ -807,14 +888,16 @@ class TimeChart extends CanvasPlot {
     }
     if (!has) {
       c.fillStyle = P['text-3']; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(this.rows.length ? 'No values in this range' : 'No data in this range', (this.pad.l + w) / 2, (top + bottom) / 2);
+      c.fillText(this.rows.length ? 'No values in this range' : this.pending ? 'Loading' : 'No data in this range', (this.pad.l + w) / 2, (top + bottom) / 2);
       this.legend(-1);
       return;
     }
-    c.save();
-    c.beginPath(); c.rect(this.pad.l, top, w - this.pad.l - this.pad.r, bottom - top); c.clip();
-    const segs = this.segments(), zeroY = y(clamp(0, yt.min, yt.max));
-    for (const s of o.series) {
+    const zeroY = main(clamp(0, yt.min, yt.max));
+    for (const s of other ? [other, ...this.series.filter((x) => x !== other)] : this.series) { // the dotted one behind the others
+      const y = s.right ? right : main, slack = s.right ? 2 : 0; // whole dots also at the ends of the scale
+      const segs = this.segments(s.right ? this.all : this.line); // dots count from the line's start: keep it while the window moves
+      c.save();
+      c.beginPath(); c.rect(this.pad.l, top - slack, w - this.pad.l - this.pad.r, bottom - top + 2 * slack); c.clip();
       const paint = (color, clipTop, clipBottom) => {
         c.save();
         if (clipTop != null) { c.beginPath(); c.rect(0, clipTop, w, clipBottom - clipTop); c.clip(); }
@@ -836,29 +919,30 @@ class TimeChart extends CanvasPlot {
           c.beginPath();
           pts.forEach((r, i) => c[i ? 'lineTo' : 'moveTo'](this.x(r._x), y(r[s.key])));
           if (pts.length === 1) c.arc(this.x(pts[0]._x), y(pts[0][s.key]), 1.5, 0, 7);
-          c.strokeStyle = color; c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round'; c.stroke();
+          c.strokeStyle = color; c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round';
+          c.setLineDash(s.right ? [0.01, 4.5] : []); c.stroke();
         }
         c.restore();
       };
       if (s.sign) { paint(signColor(s, 1, P), 0, zeroY); paint(signColor(s, -1, P), zeroY, H); } else paint(P[s.color]);
+      c.restore();
     }
-    c.restore();
     // crosshair
     const i = this.nearest(cursor.t);
     if (i >= 0) {
       const r = this.rows[i], cx = Math.round(this.x(r._x)) + 0.5;
       c.strokeStyle = P['text-2']; c.lineWidth = 1; c.setLineDash([3, 3]);
       c.beginPath(); c.moveTo(cx, top); c.lineTo(cx, bottom); c.stroke(); c.setLineDash([]);
-      for (const s of o.series) {
+      for (const s of this.series) {
         const v = r[s.key];
         if (!isNum(v)) continue;
-        c.beginPath(); c.arc(cx, y(v), 3.5, 0, 7);
+        c.beginPath(); c.arc(cx, (s.right ? right : main)(v), 3.5, 0, 7);
         c.fillStyle = s.sign ? signColor(s, v, P) : P[s.color]; c.fill();
         c.strokeStyle = P.surface; c.lineWidth = 2; c.stroke();
       }
       if (cursor.src === this) {
         const rect = this.canvas.getBoundingClientRect();
-        const rows = o.series.map((s) => {
+        const rows = this.series.map((s) => {
           const v = r[s.key];
           const band = s.band && isNum(r[s.key + '_min']) && r[s.key + '_min'] !== r[s.key + '_max']
             ? ` (${fmt(r[s.key + '_min'], s.digits ?? o.digits)} to ${fmt(r[s.key + '_max'], s.digits ?? o.digits)})` : '';
@@ -870,7 +954,7 @@ class TimeChart extends CanvasPlot {
     }
     this.legend(i);
   }
-  show(s, v) { return s.fmt && isNum(v) ? s.fmt(v) : fmtU(v, s.digits ?? this.o.digits, this.o.unit); }
+  show(s, v) { return s.fmt && isNum(v) ? s.fmt(v) : fmtU(v, s.digits ?? this.o.digits, s.unit ?? this.o.unit); }
   /** Legend values: at the crosshair, else the latest bucket. */
   legend(i) {
     const r = this.rows[i >= 0 ? i : this.rows.length - 1];
@@ -1021,6 +1105,25 @@ function segmented(name, options, value, onChange, labelText) {
 
 function kvTable(rows) {
   return h('table', {class: 'kv'}, h('tbody', null, rows.filter(Boolean).map(([k, v]) => h('tr', null, h('th', {scope: 'row'}, k), h('td', null, v ?? DASH)))));
+}
+/**
+ * A labelled date and 24-hour time (datetime-local would show AM and PM where the browser's language does).
+ * el.ts: epoch seconds, NaN while it holds no time.
+ */
+function momentInput(label, ts) {
+  const day = h('input', {type: 'date', required: true, 'aria-label': `${label}, date`});
+  const time = h('input', {type: 'text', class: 'clock', required: true, maxlength: 5, placeholder: 'HH:MM', autocomplete: 'off',
+    pattern: '([01]?[0-9]|2[0-3]):?[0-5][0-9]', title: '24-hour time, such as 17:30', 'aria-label': `${label}, time`});
+  const el = h('div', {class: 'field', role: 'group', 'aria-label': label}, h('span', null, label), h('div', {class: 'moment'}, day, time));
+  Object.defineProperty(el, 'ts', {
+    get() {
+      const [, hh, mm] = time.validity.valid && time.value.match(/^(\d{1,2}):?(\d\d)$/) || [];
+      return mm ? new Date(`${day.value}T${hh.padStart(2, '0')}:${mm}`).getTime() / 1000 : NaN;
+    },
+    set(v) { [day.value, time.value] = toLocalInput(v).split('T'); },
+  });
+  el.ts = ts;
+  return el;
 }
 /** A .grid table. Each heading takes the alignment of the cells below it, so a right-aligned number sits under its heading. */
 function gridTable(cls, labels, rows) {
@@ -1495,29 +1598,29 @@ function powerFlow(host) {
 
 const RANGES = [['1h', '1 h', 1], ['6h', '6 h', 6], ['24h', '24 h', 24], ['7d', '7 d', 168], ['30d', '30 d', 720], ['90d', '90 d', 2160],
   ['1y', '1 y', 8760], ['custom', 'Custom']];
-const HISTORY_FIELDS = 'grid_power,load_power,battery_power,pv_total_power,battery_soc,battery_voltage,grid_voltage,inverter_temperature,ambient_temperature,bms_temperature';
+const HISTORY_FIELDS = 'grid_power,load_power,battery_power,pv_total_power,battery_soc,battery_voltage,grid_voltage,inverter_temperature,ambient_temperature,bms_temperature,fan_speed';
 const outage = (r) => (isNum(r.grid_voltage_min) ? r.grid_voltage_min < GRID_LOST_V : null);
 function chartSpecs(pv) {
   return [
-    {title: 'Power', unit: 'W', digits: 0, zero: true, height: 210, shade: outage, series: [
+    {title: 'Power', unit: 'W', digits: 0, zero: true, span: 100, height: 210, shade: outage, series: [
       {key: 'load_power', label: 'Load', color: 'c-load'},
       {key: 'grid_power', label: 'Grid', color: 'c-grid', fmt: (v) => cap(gridWords(v))},
       pv && {key: 'pv_total_power', label: 'Solar', color: 'c-pv'}].filter(Boolean)},
-    {title: 'Battery power', unit: 'W', digits: 0, zero: true, shade: outage, series: [
+    {title: 'Battery power', unit: 'W', digits: 0, zero: true, span: 100, shade: outage, series: [
       {key: 'battery_power', label: 'Battery', sign: 'out', fmt: (v) => cap(battWords(v))}]},
     {title: 'Battery charge', unit: '%', digits: 0, min: 0, max: 100, shade: outage, series: [{key: 'battery_soc', label: 'SOC', color: 's1'}]},
-    {title: 'Battery voltage', unit: 'V', digits: 1, shade: outage, series: [{key: 'battery_voltage', label: 'Voltage', color: 's7', band: true}]},
-    {title: 'Grid voltage', unit: 'V', digits: 0, shade: outage, series: [{key: 'grid_voltage', label: 'Grid', color: 'c-grid', band: true}]},
-    {title: 'Temperatures', unit: '°C', digits: 1, shade: outage, series: [{key: 'inverter_temperature', label: 'Inverter', color: 's1'},
-      {key: 'ambient_temperature', label: 'Ambient', color: 's2'}, {key: 'bms_temperature', label: 'Battery', color: 's3'}]},
+    {title: 'Battery voltage', unit: 'V', digits: 1, span: 2, shade: outage, series: [{key: 'battery_voltage', label: 'Voltage', color: 's7', band: true}]},
+    {title: 'Grid voltage', unit: 'V', digits: 0, span: 20, shade: outage, series: [{key: 'grid_voltage', label: 'Grid', color: 'c-grid', band: true}]},
+    {title: 'Temperatures', unit: '°C', digits: 1, span: 10, shade: outage, series: [{key: 'inverter_temperature', label: 'Inverter', color: 's1'},
+      {key: 'ambient_temperature', label: 'Ambient', color: 's2'}, {key: 'bms_temperature', label: 'Battery', color: 's3'},
+      {key: 'fan_speed', label: 'Fan', color: 'text-2', unit: '%', digits: 0, right: [0, 100]}]},
   ];
 }
 
+const rangeSpan = () => (S.range === 'custom' && S.span) || (RANGES.find((r) => r[0] === S.range && r[2]) || RANGES[2])[2] * 3600;
 function rangeBounds() {
-  if (S.range === 'custom' && S.custom) return [S.custom.from, S.custom.to];
-  const hours = (RANGES.find((r) => r[0] === S.range && r[2]) || RANGES[2])[2];
-  const t = now();
-  return [t - hours * 3600, t];
+  const to = S.end ?? now();
+  return [to - rangeSpan(), to];
 }
 
 function noDevices(main) {
@@ -1540,27 +1643,29 @@ function overviewView(main) {
   const evList = h('ul', {class: 'events compact'});
   const custom = h('form', {class: 'custom-range', hidden: S.range !== 'custom'});
   const rangeInfo = h('span', {class: 'muted small'});
-  const fromIn = h('input', {type: 'datetime-local', required: true, 'aria-label': 'From'});
-  const toIn = h('input', {type: 'datetime-local', required: true, 'aria-label': 'To'});
-  custom.append(h('label', null, 'From ', fromIn), h('label', null, 'To ', toIn), h('button', {type: 'submit', class: 'btn'}, 'Show'));
+  const [fromIn, toIn] = ['From', 'To'].map((label, i) => momentInput(label, rangeBounds()[i]));
+  custom.append(fromIn, toIn, h('button', {type: 'submit', class: 'btn'}, 'Show'));
   custom.addEventListener('submit', (e) => {
     e.preventDefault();
-    const f = new Date(fromIn.value).getTime() / 1000, t = new Date(toIn.value).getTime() / 1000;
+    const f = fromIn.ts, t = toIn.ts;
     if (!(t > f)) return toast('The end must be after the start.', 'error');
-    S.custom = {from: f, to: t};
+    S.span = t - f; S.end = t;
     loadHistory();
   });
+  const syncCustom = () => { [fromIn.ts, toIn.ts] = rangeBounds(); };
   const seg = segmented('range', RANGES.map(([v, t]) => [v, t]), S.range, (v) => {
+    const was = rangeSpan();
     S.range = v;
     store.set('range', v === 'custom' ? null : v);
     custom.hidden = v !== 'custom';
-    if (v === 'custom') {
-      const [f, t] = S.custom ? [S.custom.from, S.custom.to] : [now() - 86400, now()];
-      fromIn.value = toLocalInput(f); toIn.value = toLocalInput(t);
-      if (!S.custom) return;
-    }
-    loadHistory();
+    if (v === 'custom') { S.span = was; syncCustom(); return; } // starts from the window on screen
+    moveTo(S.end == null ? now() : S.end + (rangeSpan() - was) / 2); // zoom around the middle of an earlier window
   }, 'Time range');
+  const navButton = (name, label, dir) => h('button', {type: 'button', class: 'icon-btn', 'aria-label': label, title: label, html: ICON[name],
+    onclick: () => moveTo(rangeBounds()[1] + dir * rangeSpan())});
+  const prevBtn = navButton('prev', 'Earlier', -1), nextBtn = navButton('next', 'Later', 1);
+  const nowBtn = h('button', {type: 'button', class: 'btn', title: 'Back to the latest readings', onclick: () => moveTo(now())}, 'Now');
+  const windowText = h('span', {class: 'history-window', title: 'Drag a chart sideways to move through time'});
   // The table twin of the charts (every value reachable without hover or colour).
   const tableBox = h('div', {class: 'table-wrap'});
   const tableView = h('details', {class: 'more', ontoggle: () => { if (tableView.open) drawTable(); }}, h('summary', null, 'Show as table'), tableBox);
@@ -1572,7 +1677,8 @@ function overviewView(main) {
       card({title: 'Power flow', cls: 'flow-card'}, flowHost),
       card({title: 'Today', actions: h('a', {href: `#/energy/${id}`, class: 'link'}, 'Energy')}, todayHost)),
     tiles,
-    card({title: 'History', actions: [outageKey, rangeInfo, seg], cls: 'history-card'}, custom, chartGrid, tableView),
+    card({title: 'History', actions: [outageKey, seg], cls: 'history-card'}, custom,
+      h('div', {class: 'history-bar'}, prevBtn, nextBtn, nowBtn, windowText, rangeInfo), chartGrid, tableView),
     card({title: 'Recent events', actions: h('a', {href: `#/events/${id}`, class: 'link'}, 'All events')}, evList));
 
   const updateFlow = powerFlow(flowHost);
@@ -1581,9 +1687,8 @@ function overviewView(main) {
     remember({...(c?.latest?.data || {}), bms_full_capacity: c?.bms_full_capacity});
   }).catch(() => {});
   let reading = S.readings[d.id] || null, today = null, gridLostAt = null, ageEl = null, timer = 0, dayTimer = 0;
-  let charts = [], chartsPV = null, lastData = null, lastRange = null;
+  let charts = [], chartsPV = null, lastData = null, shown = rangeBounds(), tableTimer = 0;
   const cur = () => dev() || d; // device objects are replaced on every overview refresh
-  if (S.range === 'custom' && S.custom) { fromIn.value = toLocalInput(S.custom.from); toIn.value = toLocalInput(S.custom.to); }
 
   function buildCharts() {
     const pv = hasPV(reading);
@@ -1592,7 +1697,11 @@ function overviewView(main) {
     chartGrid.replaceChildren();
     charts = chartSpecs(pv).map((spec) => new TimeChart(chartGrid, spec));
     chartsPV = pv;
-    if (lastData) for (const ch of charts) ch.setRange(lastData.rows.map((r) => ({...r})), ...lastRange, lastData.bucket);
+    for (const ch of charts) {
+      ch.onPan = (end) => moveTo(end, true);
+      if (lastData) ch.setData(lastData.rows.map((r) => ({...r})), lastData.bucket);
+      ch.setView(...shown);
+    }
   }
 
   function drawTable() {
@@ -1602,9 +1711,10 @@ function overviewView(main) {
       ['Battery', 'battery_power', (v) => (isNum(v) ? cap(battWords(v)) : DASH)], pv && ['Solar', 'pv_total_power', (v) => fmtU(v, 0, 'W')],
       ['Battery charge', 'battery_soc', (v) => fmtU(v, 0, '%')], ['Battery voltage', 'battery_voltage', (v) => fmtU(v, 1, 'V')],
       ['Grid voltage', 'grid_voltage', (v) => fmtU(v, 0, 'V')], ['Lowest grid voltage', 'grid_voltage_min', (v) => fmtU(v, 0, 'V')],
-      ['Inverter', 'inverter_temperature', (v) => fmtU(v, 1, '°C')]].filter(Boolean);
+      ['Inverter', 'inverter_temperature', (v) => fmtU(v, 1, '°C')],
+      lastData.rows.some((r) => isNum(r.fan_speed)) && ['Fan', 'fan_speed', (v) => fmtU(v, 0, '%')]].filter(Boolean);
     tableBox.replaceChildren(gridTable('grid small', [`Time (${b >= 3600 ? `${b / 3600} h` : `${b / 60} min`} averages)`, ...cols.map(([t]) => t)],
-      lastData.rows.slice().reverse().map((r) => h('tr', {class: outage(r) ? 'is-up' : ''},
+      charts[0].rows.slice().reverse().map((r) => h('tr', {class: outage(r) ? 'is-up' : ''},
         h('th', {scope: 'row'}, fmtTime(r.t, b >= 86400 ? 'day' : 'short')), cols.map(([, k, f]) => h('td', {class: 'num'}, f(r[k])))))));
   }
 
@@ -1673,25 +1783,60 @@ function overviewView(main) {
     buildCharts();
   }
 
-  let loading = 0;
+  /*
+   * The charts hold the window alone while it follows new readings. Once it has moved back they hold as much again on
+   * each side, so a drag or a step shows at once, and the next stretch is fetched when half of that is used up.
+   */
+  let loading = 0, asked = null, held = null; // the stretch last asked for and the one the charts have: {span, live, from, to, latest}
+  function covers(x, margin) {
+    const live = S.end == null, [from, to] = rangeBounds();
+    if (!x || x.span !== rangeSpan() || x.live !== live) return false;
+    return live || (x.from <= from - margin && x.to >= (x.latest ? to : to + margin)); // latest: nothing newer to fetch
+  }
+  function showNav() {
+    windowText.textContent = fmtWindow(...rangeBounds());
+    nowBtn.disabled = S.end == null;
+    nextBtn.disabled = S.end == null || S.end >= now();
+  }
+  function showWindow() {
+    shown = rangeBounds();
+    const pending = !covers(held, 0);
+    for (const ch of charts) { ch.pending = pending; ch.setView(...shown); }
+    clearTimeout(tableTimer);
+    if (tableView.open) tableTimer = setTimeout(drawTable, 150); // not for every step of a drag
+  }
+  /** Move the window to end at `end`, at most now; there it follows new readings again. */
+  function moveTo(end, dragging = false) {
+    const t = now();
+    end = Math.min(end, Math.max(t, S.end ?? t)); // a custom window may end later than now
+    S.end = Math.abs(end - t) < rangeSpan() / 200 ? null : end;
+    showNav();
+    if (S.range === 'custom') syncCustom();
+    if (dragging || covers(held, 0)) showWindow(); // else the charts change when the readings are here
+    if (!covers(asked, rangeSpan() / 2)) loadHistory();
+  }
   async function loadHistory() {
     clearTimeout(timer);
-    const [from, to] = rangeBounds();
-    const n = ++loading;
-    rangeInfo.textContent = 'Loading';
+    const [from, to] = rangeBounds(), span = rangeSpan(), live = S.end == null, side = live ? 0 : span;
+    const last = Math.max(to, now()), n = ++loading;
+    const want = asked = {span, live, from: Math.floor(from - side), to: Math.ceil(Math.min(to + side, last)), latest: to + side >= last};
+    showNav();
+    if (!covers(held, 0)) rangeInfo.textContent = 'Loading';
     try {
-      const q = new URLSearchParams({from: Math.floor(from), to: Math.ceil(to), points: 500, fields: HISTORY_FIELDS});
+      const q = new URLSearchParams({from: want.from, to: want.to, points: Math.round(500 * (want.to - want.from) / span), fields: HISTORY_FIELDS});
       const data = await api(`/devices/${id}/history?${q}`, {quiet: true});
       if (n !== loading) return;
-      lastData = data; lastRange = [from, to];
-      if (tableView.open) drawTable();
-      for (const ch of charts) ch.setRange(data.rows.map((r) => ({...r})), from, to, data.bucket);
+      lastData = data; held = want;
+      for (const ch of charts) ch.setData(data.rows.map((r) => ({...r})), data.bucket);
+      showWindow();
       const b = data.bucket;
       rangeInfo.textContent = data.rows.length ? `${b >= 86400 ? `${b / 86400} d` : b >= 3600 ? `${b / 3600} h` : b >= 60 ? `${b / 60} min` : `${b} s`} steps` : '';
-      if (S.range !== 'custom') timer = setTimeout(loadHistory, clamp(b * 1000, 15000, 300000));
+      if (live) timer = setTimeout(loadHistory, clamp(b * 1000, 15000, 300000));
     } catch (e) {
-      rangeInfo.textContent = e.status === 404 ? 'History needs [storage]' : '';
-      if (S.range !== 'custom') timer = setTimeout(loadHistory, 30000);
+      if (n !== loading) return;
+      rangeInfo.textContent = e.status === 404 ? 'History needs [storage]' : 'Could not load, trying again';
+      showWindow();
+      timer = setTimeout(loadHistory, 30000);
     }
   }
   async function loadEvents() {
@@ -1734,7 +1879,7 @@ function overviewView(main) {
       renderBanner();
     },
     tick: tickAge,
-    destroy() { clearTimeout(timer); clearTimeout(dayTimer); },
+    destroy() { clearTimeout(timer); clearTimeout(dayTimer); clearTimeout(tableTimer); },
   };
 }
 
@@ -2095,9 +2240,8 @@ function exportView(main) {
   const link = h('a', {class: 'btn btn-primary', download: ''}, icon('download'), 'Download');
   const urlBox = h('code', {class: 'url'});
   const problem = h('p', {class: 'crit-text', role: 'alert'});
-  const fromIn = h('input', {type: 'datetime-local', id: 'x-from', value: toLocalInput(st.from)});
-  const toIn = h('input', {type: 'datetime-local', id: 'x-to', value: toLocalInput(st.to)});
-  const customBox = h('div', {class: 'custom-range', hidden: true}, h('label', {for: 'x-from'}, 'From ', fromIn), h('label', {for: 'x-to'}, 'To ', toIn));
+  const fromIn = momentInput('From', st.from), toIn = momentInput('To', st.to);
+  const customBox = h('div', {class: 'custom-range', hidden: true}, fromIn, toIn);
   const sel = (idv, opts, value, onchange) => h('select', {id: idv, value, onchange}, opts.map(([v, t]) => h('option', {value: v}, t)));
   const FORMATS = {csv: 'CSV for spreadsheets; one column per value', jsonl: 'JSON Lines: one object per line, good for scripts', json: 'One JSON array', influx: 'InfluxDB line protocol, ready to import (readings only)'};
   const TABLES = {samples: 'Every reading', events: 'Events', daily: 'Per-day energy and extremes (one inverter)', settings: 'The inverter\'s settings, one row per change (one inverter)'};
@@ -2112,7 +2256,7 @@ function exportView(main) {
     let err = '';
     if ((st.table === 'daily' || st.table === 'settings') && !st.device) err = 'This table needs one inverter.';
     if (st.format === 'influx' && st.table !== 'samples') err = 'InfluxDB line protocol is for readings only.';
-    if (st.range === 'custom' && !(st.to > st.from)) err = 'The end must be after the start.';
+    if (st.range === 'custom' && !(st.to > st.from)) err = isNum(st.from) && isNum(st.to) ? 'The end must be after the start.' : 'Enter dates and 24-hour times, such as 17:30.';
     problem.textContent = err;
     if (err) link.setAttribute('aria-disabled', 'true'); else link.removeAttribute('aria-disabled');
     link.classList.toggle('is-disabled', !!err);
@@ -2132,8 +2276,7 @@ function exportView(main) {
     h('label', {class: 'check full'}, h('input', {type: 'checkbox', onchange: (e) => { st.utc = e.target.checked; update(); }}), 'Timestamps in UTC (otherwise the server\'s local time)'),
     h('div', {class: 'full btn-row'}, link), problem,
     h('div', {class: 'full'}, h('span', {class: 'label'}, 'Same export from a script'), urlBox));
-  fromIn.addEventListener('change', () => { st.from = new Date(fromIn.value).getTime() / 1000; update(); });
-  toIn.addEventListener('change', () => { st.to = new Date(toIn.value).getTime() / 1000; update(); });
+  customBox.addEventListener('change', () => { st.from = fromIn.ts; st.to = toIn.ts; update(); });
   link.addEventListener('click', (e) => {
     if (link.classList.contains('is-disabled') || demo) e.preventDefault();
     if (demo && !link.classList.contains('is-disabled')) demo.download(st);

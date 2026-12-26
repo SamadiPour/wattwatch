@@ -25,7 +25,7 @@ A sibling of [packwatch](https://github.com/SamadiPour/packwatch), which does th
 | **Cloud relay** | `off` (local only, nothing reaches the vendor), `readonly` (the vendor app sees data; the cloud can only read), `mirror` (as without wattwatch); switchable at runtime |
 | **Storage** | SQLite (WAL, crash-safe), hourly summaries that outlive reading retention, the inverter's settings kept as a change history |
 | **Energy** | Per hour, day and month from the inverter's own counters (grid import, feed-in, output, PV), so it matches the vendor app; battery in and out; time without grid |
-| **Dashboard** | Live power flow, tiles, charts from 1 hour to a year with power cuts shaded, daily and monthly energy, events, settings and their history, the cloud relay switch, exports; light and dark; no cloud, no CDN |
+| **Dashboard** | Live power flow, tiles, charts from 1 hour to a year that drag back and forward in time, with power cuts shaded, daily and monthly energy, events, settings and their history, the cloud relay switch, exports; light and dark; no cloud, no CDN |
 | **Events** | Grid lost and back (with the outage length), inverter state, charge stage, faults and alarms, settings changes, stick and cloud relay up and down; in plain words, with the inverter's state at that moment |
 | **Export** | CSV · JSON Lines · JSON · InfluxDB line protocol · Parquet · SQLite copy · import back |
 | **Cloud history** | `wattwatch import-cloud` fills the database with the vendor cloud's history from before wattwatch was set up |

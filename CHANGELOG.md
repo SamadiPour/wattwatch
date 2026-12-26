@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **Bluetooth.** wattwatch can read an inverter over the stick's own Bluetooth, with nothing redirected and the
   stick's cloud connection left as it is: `[[devices]]` with `transport = "ble"` and `address`. Every value comes that
@@ -24,6 +24,19 @@
   events, a `relay` alert (`relay_offline_minutes`), `relay` in the status and `wattwatch_relay_*` metrics.
 - Status has `connected`: the stick or a relay is. `/healthz`, MQTT availability and the dashboard's Online go by it.
 - A reading's time is the time it was taken, no longer the time it was processed.
+- **History charts move through time.** Drag a chart sideways (or scroll sideways on a trackpad, or swipe on a phone) and
+  all of them go back and forward together; the arrow buttons step by the chosen range, *Now* returns to the latest
+  readings. So 1 h, in 10 s steps, can look at any hour, not only the last one. The window's dates stand above the
+  charts, another range zooms around the middle of an earlier window, and *Custom* starts from the window on screen. On
+  a phone a tap reads a value; hold a finger on a chart to read along it.
+- **The Temperatures chart shows the fan speed** as a dotted line with its own scale (0 to 100 %) on the right, for
+  inverters that report it; the table has it too. The hourly summaries keep its average, minimum and maximum, so it is there on the long
+  ranges as well: the first start adds the columns and fills them from the readings still stored.
+- **Charts no longer zoom in on sensor flicker.** A battery voltage going back and forth between 53.8 and 53.9 V filled
+  the whole chart; the axis now covers at least 2 V (20 V for the grid, 10 °C, 100 W).
+- Charts that hold both the stick's 5-minute uploads and a relay's readings every 30 seconds no longer break the first
+  into loose dots, nor a grid outage among them into stripes.
+- The dashboard shows and takes every time on the 24-hour clock, whatever the browser's language.
 - The edge is unchanged.
 
 ## 0.7.2

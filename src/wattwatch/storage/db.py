@@ -110,7 +110,25 @@ class Database:
             if col not in have:
                 conn.execute(f"ALTER TABLE samples ADD COLUMN {col} REAL")
         conn.commit()
+        self._add_rollups(conn)
         self._conn = conn
+
+    @staticmethod
+    def _add_rollups(conn: sqlite3.Connection) -> None:
+        """Columns for values summarised per hour since this database was made, filled from the stored readings."""
+        have = {r[1] for r in conn.execute("PRAGMA table_info(rollup_hourly)")}
+        new = [f for f in ROLLUP_FIELDS if f"{f}_avg" not in have]
+        if not new:
+            return
+        log.info("adding %s to the hourly summaries", ", ".join(new))
+        conn.execute("BEGIN")  # columns and values together: a stop half-way starts over
+        for col in (f"{f}_{s}" for f in new for s in ("avg", "min", "max")):
+            conn.execute(f"ALTER TABLE rollup_hourly ADD COLUMN {col} REAL")
+        conn.execute(
+            f"UPDATE rollup_hourly SET ({', '.join(f'{f}_avg, {f}_min, {f}_max' for f in new)}) = "
+            f"(SELECT {', '.join(f'ROUND(AVG({f}), 3), MIN({f}), MAX({f})' for f in new)} FROM samples "
+            "WHERE device_id = rollup_hourly.device_id AND ts >= hour AND ts < hour + 3600)")
+        conn.commit()
 
     async def open(self) -> None:
         await asyncio.to_thread(self.open_sync)

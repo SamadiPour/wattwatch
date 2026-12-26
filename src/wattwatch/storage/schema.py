@@ -1,8 +1,8 @@
 """SQLite schema and migrations. PRAGMA user_version holds the schema version.
 
 `samples` has one REAL column per measurement register (protocol/registers.py). Those columns are added by
-`ensure_columns` rather than by a migration, so a register added to the map later gets its column on the
-next start without a schema change.
+`Database.open_sync` rather than by a migration, so a register added to the map later gets its column on the
+next start without a schema change. The same goes for a value added to ROLLUP_FIELDS.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from ..protocol import registers
 ROLLUP_FIELDS: tuple[str, ...] = (
     "grid_power", "load_power", "output_power", "battery_power", "pv_total_power", "battery_soc",
     "battery_voltage", "grid_voltage", "grid_frequency", "load_percentage", "inverter_temperature",
-    "ambient_temperature", "bms_temperature",
+    "ambient_temperature", "bms_temperature", "fan_speed",
 )
 # Energy per hour from the inverter's own lifetime counters (kWh): column -> counter.
 COUNTERS: dict[str, str] = {
@@ -53,7 +53,7 @@ MIGRATIONS: list[str] = [
         fault_code INTEGER,
         alarm_code INTEGER,
         problem INTEGER
-        -- plus one REAL column per measurement register (ensure_columns)
+        -- plus one REAL column per measurement register (Database.open_sync)
     );
     CREATE INDEX samples_device_ts ON samples (device_id, ts);
 

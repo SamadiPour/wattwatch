@@ -13,7 +13,7 @@ with any SQLite tool: the `sqlite3` shell, DB Browser for SQLite, Datasette, pan
 | `config_history` | change of the inverter's settings | ts, kind (`settings`), data (JSON), hash |
 | `events` | event | ts, kind, severity (`info`, `warning`, `critical`), message, data (JSON, with `at`: the main values at that moment) |
 | `raw_frames` | message between the stick, wattwatch and the cloud | ts, direction (`stick`, `cloud`, `local`), kind (`upload`, `replay`, `answer`, `stick:<request>`, `reply:<request>`, the cloud's method; `own` for wattwatch's own reads, stored only with `raw_own`), topic, data. Kept `raw_retention_days` (3) |
-| `rollup_hourly` | inverter and local clock hour | n; average, minimum and maximum of grid, load, output, battery and PV power, battery charge and voltage, grid voltage and frequency, load percentage and three temperatures; energy (below); `grid_off_s` |
+| `rollup_hourly` | inverter and local clock hour | n; average, minimum and maximum of grid, load, output, battery and PV power, battery charge and voltage, grid voltage and frequency, load percentage, three temperatures and fan speed; energy (below); `grid_off_s` |
 | `kv` | runtime value | reserved |
 
 Times are Unix epoch seconds (UTC). After a disconnect the stick replays the uploads it buffered, each with

@@ -95,6 +95,7 @@ class House:
             "bms_temperature": round(23 + abs(battery) / 400 + self.rng.gauss(0, .3), 1),
             "inverter_temperature": round(36 + load / 120 + self.rng.gauss(0, .5), 1),
             "ambient_temperature": round(30 + load / 300, 1), "pv_temperature": 35.0, "charger_temperature": 25.0,
+            "fan_speed": min(100, round(load / 9)),
             "pv_total_power": 0, "pv_total_voltage": 4.8, "pv_energy_total_all": 0.0,
             "grid_import_total": round(self.counters["grid_import_total"], 2),
             "output_energy_total": round(self.counters["output_energy_total"], 2),
