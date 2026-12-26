@@ -180,6 +180,9 @@ async def test_firmware_is_offered_to_relays_on_another_version(tmp_path):
         assert "firmware" not in (await post(app, message(fw="1.1.0")))[1]
         status, _, body = await asyncio.to_thread(call, app, "/api/v1/relay/firmware", "GET", None, TOKEN)
         assert status == 200 and body == path.read_bytes()
+        status, headers, body = await asyncio.to_thread(call, app, "/api/v1/relay/firmware", "GET", None, TOKEN,
+                                                        {"Accept-Encoding": "gzip"})  # as a reverse proxy asks
+        assert headers["Content-Length"] == str(len(path.read_bytes())) and "Content-Encoding" not in headers
         assert (await asyncio.to_thread(call, app, "/api/v1/relay/firmware"))[0] == 401
         app.relay._firmware = None
         path.write_bytes(image("9.9.9", "something-else"))

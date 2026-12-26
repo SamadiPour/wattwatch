@@ -246,7 +246,8 @@ class WebServer:
         if isinstance(resp.body, bytes):
             body = resp.body
             if (req and "gzip" in req.headers.get("accept-encoding", "") and len(body) > 1024
-                    and not resp.content_type.startswith("image/")):
+                    and not resp.content_type.startswith(("image/", "application/octet-stream"))):
+                # Not firmware: a reverse proxy would unpack it for the relay and drop its Content-Length on the way.
                 body = gzip.compress(body, 5)
                 headers["Content-Encoding"] = "gzip"
                 headers["Vary"] = "Accept-Encoding"
